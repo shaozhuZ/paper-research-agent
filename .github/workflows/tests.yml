@@ -2,11 +2,15 @@ name: tests
 
 on:
   push:
-    branches: [main]
+    branches: [main, ai]
   pull_request:
+
+permissions:
+  contents: read
 
 jobs:
   test:
+    timeout-minutes: 12
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -18,7 +22,7 @@ jobs:
           cache-dependency-path: mcp-host/requirements*.txt
 
       - name: Install
-        run: pip install -r mcp-host/requirements-dev.txt requests pypdf==6.19.0 langchain-text-splitters==1.1.2
+        run: pip install -r mcp-host/requirements-dev.txt requests pypdf==6.19.0 langchain-text-splitters==1.1.2 rank-bm25==0.2.2
 
       # integration tests start a local fake MCP server, so no API keys or network calls
       - name: mcp-host

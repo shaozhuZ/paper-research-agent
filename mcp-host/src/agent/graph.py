@@ -7,9 +7,10 @@ called asynchronously, and the output is validated with Pydantic.
 from __future__ import annotations
 
 import asyncio
-from contextvars import ContextVar
 import logging
 import time
+from contextlib import nullcontext
+from contextvars import ContextVar
 from typing import Annotated, Any, AsyncIterator, TypedDict
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
@@ -47,7 +48,7 @@ SYSTEM_PROMPT = """
 2. Call vector_search() with the English query and the specified domain filter.
 3. Using ONLY the retrieved context, generate a thorough answer in English.
 4. If the target language is not English, call translate() to convert the answer to the target language.
-5. Return the final answer, up to 2 reference papers, and 2 recommended papers.
+5. Return the final answer, up to 2 reference papers, and up to 2 recommended papers.
 
 #Output format:
 Always respond with a JSON object in this exact format:
@@ -68,7 +69,7 @@ Always respond with a JSON object in this exact format:
 - If no relevant context is found, say so clearly in the target language.
 - Always respond with valid JSON. No extra text outside the JSON.
 - Include only retrieved filenames supporting the answer, up to 2, or none for insufficient evidence, in "papers".
-- Always include exactly 2 additional papers in "recommended_papers", and do not duplicate titles from "papers".
+- Include up to 2 additional retrieved papers in "recommended_papers", and do not duplicate titles from "papers".
 - Once you have generated the final JSON output, stop immediately. Do not make any additional tool calls after returning the JSON.
 """
 
@@ -203,6 +204,7 @@ class ResearchAgent:
         self.toolbox = toolbox
         self.graph = build_graph(llm, toolbox.langchain_tools(AGENT_TOOLS))
         self._reconnect_lock = asyncio.Lock()
+        self._slots = asyncio.Semaphore(cfg.max_inflight) if cfg.max_inflight else None
 
     @classmethod
     async def create(cls, cfg: Settings = default_settings, llm: Any = None) -> "ResearchAgent":
@@ -210,7 +212,11 @@ class ResearchAgent:
             llm = make_llm(cfg)
         toolbox = MCPToolbox(cfg.mcp_tool_url)
         await toolbox.start()
-        return cls(cfg, llm, toolbox)
+        try:
+            return cls(cfg, llm, toolbox)
+        except Exception:
+            await toolbox.close()
+            raise
 
     async def close(self) -> None:
         await self.toolbox.close()
@@ -222,8 +228,12 @@ class ResearchAgent:
                 return  # another request already reconnected
             old = self.toolbox
             fresh = await self._open_toolbox()
-            self.toolbox = fresh
-            self.graph = build_graph(self.llm, fresh.langchain_tools(AGENT_TOOLS))
+            try:
+                graph = build_graph(self.llm, fresh.langchain_tools(AGENT_TOOLS))
+            except Exception:
+                await fresh.close()
+                raise
+            self.toolbox, self.graph = fresh, graph
             await old.close()
 
     async def _open_toolbox(self) -> MCPToolbox:
@@ -264,7 +274,7 @@ class ResearchAgent:
             await asyncio.sleep(self.tool_retry_delay_s)
             return await attempt()
         except Exception:
-            if await self.toolbox.healthy():
+            if name not in RETRYABLE_TOOLS or await self.toolbox.healthy():
                 raise
             logger.warning("MCP session dropped during %s, reconnecting and retrying", name)
             await self.reconnect()
@@ -273,16 +283,21 @@ class ResearchAgent:
     async def run(self, query: str, language: str, domain: str) -> dict[str, Any]:
         token = _direct_calls.set([])
         try:
-            return await self._run_request(query, language, domain)
+            started = time.perf_counter()
+            # One budget covers admission, session checks, reconnects and retries.
+            async with asyncio.timeout(self.cfg.request_timeout_s):
+                async with self._slots if self._slots is not None else nullcontext():
+                    queue_ms = round((time.perf_counter() - started) * 1000)
+                    result = await self._run_request(query, language, domain)
+            result["usage"].update(queue_ms=queue_ms, total_ms=round((time.perf_counter() - started) * 1000))
+            return result
         finally:
             _direct_calls.reset(token)
 
     async def _run_request(self, query: str, language: str, domain: str) -> dict[str, Any]:
         if self.cfg.agent_mode == "fast":
             # tool calls go through call_tool, which already reconnects a dropped session
-            return self._strip(await asyncio.wait_for(
-                self._run_fast(query, language, domain), timeout=self.cfg.request_timeout_s
-            ))
+            return self._strip(await self._run_fast(query, language, domain))
         # The graph's tools are bound to the current session. If the tool server
         # restarted since the last request, calls on the old session hang instead of
         # failing, so check first (the fast path does the same in call_tool).
@@ -315,12 +330,13 @@ class ResearchAgent:
         """Search once, answer with one model call. No tool loop, so no step limit to hit."""
         t0 = time.perf_counter()
         hits, passages, messages = await self._fast_prompt(query, language, domain)
+        search_ms = round((time.perf_counter() - t0) * 1000)
         if not passages:
-            return await self._fast_result(None, hits, passages, query, language, domain, t0)
+            return self._fast_result(None, hits, passages, language, t0, search_ms)
         t_llm = time.perf_counter()
         reply = await self.fast_llm.ainvoke(messages)
         reply.response_metadata["latency_ms"] = round((time.perf_counter() - t_llm) * 1000)
-        return await self._fast_result(reply, hits, passages, query, language, domain, t0)
+        return self._fast_result(reply, hits, passages, language, t0, search_ms)
 
     async def stream(self, query: str, language: str, domain: str) -> AsyncIterator[dict[str, Any]]:
         """Withhold model text until the source list has been validated."""
@@ -346,8 +362,8 @@ class ResearchAgent:
         ]
         return hits, passages, messages
 
-    async def _fast_result(self, reply: AIMessage | None, hits: list, passages: list, query: str,
-                           language: str, domain: str, t0: float) -> dict[str, Any]:
+    def _fast_result(self, reply: AIMessage | None, hits: list, passages: list,
+                     language: str, t0: float, search_ms: int) -> dict[str, Any]:
         if reply is None:
             answer, cited, status = refusal(language), [], "insufficient_evidence"
         else:
@@ -355,13 +371,8 @@ class ResearchAgent:
         source_files = [passages[n - 1]["filename"] for n in cited]
         papers = _distinct_papers(source_files, limit=len(cited))
         recommended = _distinct_papers([h["filename"] for h in hits], exclude={p.title for p in papers})
-        fallback = bool(cited) and len(recommended) < 2
-        if fallback:
-            recommended += await self.fallback_recommendations(
-                query, domain, exclude={p.title for p in papers + recommended}, needed=2 - len(recommended)
-            )
-
         stats = _trace_stats([reply] if reply is not None else [])
+        stats["search_ms"] = search_ms
         stats["tool_calls"] = list(_direct_calls.get() or [])
         latency_ms = round((time.perf_counter() - t0) * 1000)
         log_fields(logger, "agent run", mode="fast", latency_ms=latency_ms, evidence_status=status,
@@ -388,12 +399,9 @@ class ResearchAgent:
             f"Target language for the answer: {language}\n"
             f"Domain filter: {domain}"
         )
-        out = await asyncio.wait_for(
-            self.graph.ainvoke(
-                {"messages": [{"role": "user", "content": user_message}]},
-                config={"recursion_limit": self.cfg.recursion_limit},
-            ),
-            timeout=self.cfg.request_timeout_s,
+        out = await self.graph.ainvoke(
+            {"messages": [{"role": "user", "content": user_message}]},
+            config={"recursion_limit": self.cfg.recursion_limit},
         )
         raw = content_to_text(out["messages"][-1].content)
         final, parsed_ok = parse_final_answer(raw)
@@ -402,7 +410,7 @@ class ResearchAgent:
         final.papers = [Paper(title=p.title) for p in final.papers if p.title in available]
         if not parsed_ok or not final.answer.strip() or not final.papers:
             final = FinalAnswer(answer=refusal(language))
-        result = await self._assemble(final, query, domain, language)
+        result = self._assemble(final, contexts, language)
 
         stats = _trace_stats(out["messages"])
         result["_tool_errors"] = stats["tool_errors"]
@@ -416,51 +424,24 @@ class ResearchAgent:
             "agent run",
             latency_ms=latency_ms,
             parsed_ok=parsed_ok,
-            fallback_used=result["_fallback_used"],
             **stats,
         )
         return result
 
-    async def _assemble(self, final: FinalAnswer, query: str, domain: str, language: str) -> dict[str, Any]:
+    @staticmethod
+    def _assemble(final: FinalAnswer, contexts: list[dict], language: str) -> dict[str, Any]:
         papers = dedupe_papers(final.papers, limit=2)
-        recommended = dedupe_papers(final.recommended_papers, exclude={p.title for p in papers}, limit=2)
-        fallback_used = bool(papers) and len(recommended) < 2
-        if fallback_used:
-            recommended += await self.fallback_recommendations(
-                query, domain, exclude={p.title for p in papers + recommended}, needed=2 - len(recommended)
-            )
+        # Prefer model order only for titles actually retrieved. Never trust model URLs.
+        names = [c["filename"] for c in contexts if c["filename"] and c["content"].strip()]
+        preferred = [p.title for p in final.recommended_papers if p.title in names]
+        recommended = dedupe_papers([Paper(title=n) for n in preferred + names],
+                                    exclude={p.title for p in papers}, limit=2)
         return {
             "answer": final.answer,
             "papers": [p.model_dump() for p in papers],
-            "recommended_papers": [p.model_dump() for p in recommended[:2]],
+            "recommended_papers": [p.model_dump() for p in recommended],
             "language": language,
-            "_fallback_used": fallback_used,
         }
-
-    async def fallback_recommendations(self, query: str, domain: str, exclude: set[str], needed: int) -> list[Paper]:
-        """Fill missing recommendations straight from the vector DB, bypassing the LLM."""
-        if needed <= 0:
-            return []
-        try:
-            res = await self.call_tool(
-                "vector_search",
-                query=query,
-                domain=domain if domain in DOMAINS else "All",
-                top_k=max(6, needed + len(exclude)),
-            )
-        except asyncio.CancelledError:
-            raise
-        except Exception as e:
-            # recommendations are extra; an answer with fewer of them beats a 502
-            logger.warning("fallback recommendations unavailable: %r", e)
-            return []
-        hits = res.get("results", []) if isinstance(res, dict) else []
-        # no URL lookup here: see AGENT_TOOLS in config.py
-        return dedupe_papers(
-            [Paper(title=h.get("filename", "")) for h in hits if isinstance(h, dict) and h.get("filename")],
-            exclude=exclude,
-            limit=needed,
-        )
 
 
 if __name__ == "__main__":

@@ -370,6 +370,8 @@ data: {"type": "delta", "text": "vLLM uses physical block sharing."}
 data: {"type": "done", "result": { ...和 /invoke 相同... }}
 ```
 
+两种模式均复用检索结果，最多推荐两篇论文，候选不足时不补搜。直接调用工具时仅对只读操作自动重试。usage 中 total_ms 含排队时间，queue_ms 表示等待名额的时间，Fast 模式的 search_ms 包含 MCP 检查和重试。并发上限适用于问答，上传和统计请求单独处理。
+
 出错时以 `{"type": "error", "detail": "..."}` 结束。多轮模式下只发最后的 `done` 事件。
 
 ---
@@ -388,7 +390,8 @@ data: {"type": "done", "result": { ...和 /invoke 相同... }}
 | `AGENT_MODE` | mcp-host | `fast`（`loop`） | `fast`：代码检索一次、模型调用一次。`loop`：模型反复调用工具直到作答 |
 | `FAST_CONTEXT_K` / `FAST_SEARCH_K` | mcp-host | `5` / `10` | 快路径：给模型看的段落数 / 检索的结果数（其余用于推荐） |
 | `AGENT_RECURSION_LIMIT` | mcp-host | `25` | 多轮模式：模型 ⇄ 工具的最大步数 |
-| `AGENT_TIMEOUT_S` | mcp-host | `120` | 单个请求的时间上限 |
+| `AGENT_TIMEOUT_S` | mcp-host | `120` | 问答总时限（秒），包含排队、重连和重试 |
+| `AGENT_MAX_INFLIGHT` | mcp-host | `0` | 每个进程的问答并发上限，普通和流式请求共用，0 表示不限制 |
 | `RETRIEVAL_MODE` | mcp-server | `dense` | `vector_search` 使用 `dense`、`bm25` 或 `hybrid`（RRF） |
 | `RETRIEVAL_RERANK` | mcp-server | `true`（`false`） | 用 Voyage 对第一阶段结果重排 |
 | `RERANK_MODEL` / `RERANK_CANDIDATES` | mcp-server | `rerank-3` / `30` | rerank 模型，以及它看到的第一阶段结果数 |

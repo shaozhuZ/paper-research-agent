@@ -65,7 +65,13 @@ class MCPToolbox:
                 self._session = None
 
         self._owner = asyncio.create_task(owner(), name=f"mcp-session:{self.url}")
-        await ready
+        try:
+            await ready
+        except asyncio.CancelledError:
+            # A request may time out while opening a replacement session.
+            self._owner.cancel()
+            await self.close()
+            raise
         logger.info("mcp session ready", extra={"fields": {"url": self.url, "tools": sorted(self._tools)}})
 
     async def close(self) -> None:
@@ -74,7 +80,10 @@ class MCPToolbox:
             owner, self._owner = self._owner, None
             try:
                 await asyncio.wait_for(owner, timeout=5)
-            except (asyncio.TimeoutError, asyncio.CancelledError, Exception):
+            except asyncio.CancelledError:
+                if asyncio.current_task().cancelling():
+                    raise
+            except Exception:
                 owner.cancel()
 
     async def _with_timeout(self, request: Any, handler: Any) -> Any:

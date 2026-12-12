@@ -1,6 +1,7 @@
 """Runtime settings for the agent service, read once from the environment."""
 from __future__ import annotations
 
+import math
 import os
 from dataclasses import dataclass
 
@@ -23,7 +24,16 @@ class Settings:
     # fast mode: how many passages the model sees; extra hits only feed recommendations
     fast_context_k: int = int(os.getenv("FAST_CONTEXT_K", "5"))
     fast_search_k: int = int(os.getenv("FAST_SEARCH_K", "10"))
+    max_inflight: int = int(os.getenv("AGENT_MAX_INFLIGHT", "0"))
     log_level: str = os.getenv("LOG_LEVEL", "INFO")
+
+    def __post_init__(self):
+        if not math.isfinite(self.request_timeout_s) or self.request_timeout_s <= 0:
+            raise ValueError("AGENT_TIMEOUT_S must be finite and positive")
+        if self.max_inflight < 0:
+            raise ValueError("AGENT_MAX_INFLIGHT must be nonnegative")
+        if min(self.fast_context_k, self.fast_search_k) < 1:
+            raise ValueError("FAST_CONTEXT_K and FAST_SEARCH_K must be positive")
 
 
 settings = Settings()

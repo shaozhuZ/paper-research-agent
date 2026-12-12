@@ -370,6 +370,8 @@ data: {"type": "delta", "text": "vLLM uses physical block sharing."}
 data: {"type": "done", "result": { ...same as /invoke... }}
 ```
 
+Both modes reuse retrieved candidates for up to two recommendations. A short list never triggers an extra search. Only read-only direct tool calls can be retried. In usage, total_ms includes admission, queue_ms tracks time waiting for a slot, and search_ms in fast mode includes MCP checks and retries. The concurrency limit covers answer generation. Upload and stats calls run separately.
+
 On failure the stream ends with `{"type": "error", "detail": "..."}`. In loop mode only the final `done` event is sent.
 
 ---
@@ -388,7 +390,8 @@ Read from `.env` by docker compose. `.env.example` has the evaluated settings; t
 | `AGENT_MODE` | mcp-host | `fast` (`loop`) | `fast`: one search in code, one model call. `loop`: the model calls tools until it answers |
 | `FAST_CONTEXT_K` / `FAST_SEARCH_K` | mcp-host | `5` / `10` | Fast mode: passages shown to the model / hits fetched (the rest feed recommendations) |
 | `AGENT_RECURSION_LIMIT` | mcp-host | `25` | Loop mode: max model ⇄ tool steps |
-| `AGENT_TIMEOUT_S` | mcp-host | `120` | Per-request time limit |
+| `AGENT_TIMEOUT_S` | mcp-host | `120` | Total answer deadline including queue, reconnects and retries |
+| `AGENT_MAX_INFLIGHT` | mcp-host | `0` | Concurrent answers per worker, shared by invoke and SSE. Zero disables the limit |
 | `RETRIEVAL_MODE` | mcp-server | `dense` | `dense`, `bm25` or `hybrid` (RRF) for `vector_search` |
 | `RETRIEVAL_RERANK` | mcp-server | `true` (`false`) | Rerank first-stage hits with Voyage |
 | `RERANK_MODEL` / `RERANK_CANDIDATES` | mcp-server | `rerank-3` / `30` | Reranker model and how many first-stage hits it sees |

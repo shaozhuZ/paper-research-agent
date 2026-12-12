@@ -77,7 +77,7 @@ def _tool_call(name, args, i):
 FINAL = json.dumps({
     "answer": "Distillation trains a small model on soft targets.",
     "papers": [{"title": "distill.pdf", "url": ""}, {"title": "specdec.pdf", "url": ""}],
-    # only one usable recommendation (one duplicates a source) -> fallback must fill the second
+    # only one usable recommendation (one duplicates a source) -> reuse the other hit
     "recommended_papers": [{"title": "paged.pdf", "url": "https://example.org/paged.pdf"},
                            {"title": "Distill.pdf", "url": ""}],
 })
@@ -107,7 +107,7 @@ async def test_toolbox_direct_calls_and_concurrency(server):
         await tb.close()
 
 
-async def test_agent_run_with_fallback(server):
+async def test_agent_reuses_retrieved_papers(server):
     agent = await ResearchAgent.create(_cfg(server["port"]), llm=ScriptedLLM(script=_script()))
     try:
         out = await agent.run("What is distillation?", "English", "AI")
@@ -116,12 +116,11 @@ async def test_agent_run_with_fallback(server):
     assert out["answer"].startswith("Distillation")
     assert [p["title"] for p in out["papers"]] == ["distill.pdf", "specdec.pdf"]
     recs = out["recommended_papers"]
-    assert [p["title"] for p in recs] == ["paged.pdf", "effnet.pdf"]  # effnet came from fallback
+    assert [p["title"] for p in recs] == ["paged.pdf", "effnet.pdf"]
     assert recs[1]["url"] == ""  # URL lookup is switched off
     assert set(out) == {"answer", "papers", "recommended_papers", "language", "contexts", "usage"}
     assert out["usage"]["llm_turns"] == 2
-    assert out["usage"]["tool_calls"] == ["vector_search", "vector_search"]
-    # only the chunks from the LLM's vector_search call, not the fallback's
+    assert out["usage"]["tool_calls"] == ["vector_search"]
     assert [c["filename"] for c in out["contexts"]] == ["distill.pdf", "specdec.pdf", "paged.pdf", "effnet.pdf"]
 
 
@@ -218,8 +217,8 @@ async def test_write_tool_error_is_not_retried(server):
         await agent.close()
 
 
-async def test_loop_answer_survives_failed_fallback(server):
-    # the model's own search works; the fallback search (which uses the raw query) fails
+async def test_loop_does_not_repeat_search(server):
+    # Searching the raw query would fail. The graph already retrieved enough candidates.
     agent = await ResearchAgent.create(_cfg(server["port"]), llm=ScriptedLLM(script=_script()))
     agent.tool_retry_delay_s = 0
     try:
@@ -227,8 +226,8 @@ async def test_loop_answer_survives_failed_fallback(server):
     finally:
         await agent.close()
     assert out["answer"].startswith("Distillation")
-    # one recommendation short instead of a failed request
-    assert [p["title"] for p in out["recommended_papers"]] == ["paged.pdf"]
+    assert out["usage"]["tool_calls"] == ["vector_search"]
+    assert [p["title"] for p in out["recommended_papers"]] == ["paged.pdf", "effnet.pdf"]
 
 
 async def test_fast_mode_survives_flaky_search(server):

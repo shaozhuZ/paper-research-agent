@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+import threading
 import logging
 import os
 import time
@@ -13,12 +15,19 @@ from pymilvus import MilvusClient
 from starlette.requests import Request
 from starlette.responses import PlainTextResponse
 
+from prometheus_client import generate_latest, CONTENT_TYPE_LATEST
+from runtime import Cache, INDEX, existing
 import retrieval
 from chunking import split_pdf
 from embeddings import EmbeddingConfig, Embeddings, create_embeddings, validate_collection
 
 #—FastMCP——
 mcp = FastMCP("Research Assistant Tools")
+
+
+@mcp.custom_route("/metrics", methods=["GET"])
+async def metrics(request: Request) -> PlainTextResponse:
+    return PlainTextResponse(generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
 
 @mcp.custom_route("/health", methods=["GET"])
@@ -51,6 +60,9 @@ TRANSLATION_SERVICE_URL = os.getenv("TRANSLATION_SERVICE_URL", "http://localhost
 PORT = int(os.getenv("MCP_PORT", "9000"))
 DOMAINS = ("AI", "Security", "Other")
 MAX_TOP_K = 50
+WRITE_LOCK = threading.Lock()
+VECTORS = Cache("query", int(os.getenv("QUERY_CACHE_SIZE", "512")), int(os.getenv("QUERY_CACHE_TTL", "900")))
+SEARCH = Cache("search", int(os.getenv("SEARCH_CACHE_SIZE", "128")), int(os.getenv("SEARCH_CACHE_TTL", "60")))
 # mcp-host writes uploaded PDFs here; index_paper only reads from inside it
 UPLOAD_DIR = Path(os.getenv("UPLOAD_DIR", "/data/uploads")).resolve()
 
@@ -115,7 +127,7 @@ def get_embeddings() -> Embeddings:
     return _embeddings
 
 
-def _search(query: str, domain: str, top_k: int, mode: str, rerank: bool = False) -> Dict[str, Any]:
+def _search(query: str, domain: str, top_k: int, mode: str, rerank: bool = False, cache_query: bool = False) -> Dict[str, Any]:
     if mode not in retrieval.MODES:
         raise ValueError(f"mode must be one of {retrieval.MODES}")
     # domain goes into a filter expression, so only allow known values
@@ -126,7 +138,10 @@ def _search(query: str, domain: str, top_k: int, mode: str, rerank: bool = False
     first_k = max(top_k, RERANK_CANDIDATES) if rerank else top_k
     expr = None if domain == "All" else f'domain == "{domain}"'
     # BM25 alone doesn't need the query embedding, so skip that API call
-    qvec = None if mode == "bm25" else get_embeddings().embed_query(query)
+    qvec = None
+    if mode != "bm25":
+        embed = get_embeddings().embed_query
+        qvec = VECTORS.get(query, lambda: embed(query)) if cache_query else embed(query)
     _, dense_params = _build_index_params()
     ensure_loaded()
     results = retrieval.search(
@@ -220,29 +235,58 @@ def index_paper(path: str, filename: str, domain: str) -> Dict[str, Any]:
     if not pdf_path.is_file():
         raise FileNotFoundError(f"no such upload: {pdf_path.name}")
 
-    chunks = split_pdf(pdf_path.read_bytes(), filename, domain)
-    vectors = get_embeddings().embed_documents([c.page_content for c in chunks])
-    client = get_client()
-    if not client.has_collection(COLLECTION):
-        index_params, _ = _build_index_params()
-        retrieval.create_collection(client, COLLECTION, len(vectors[0]), index_params,
-                                    EMBEDDING_CONFIG.metadata(len(vectors[0])))
-    schema = client.describe_collection(COLLECTION)
-    validate_collection(EMBEDDING_CONFIG, schema)
-    with_locator = any(f["name"] == "locator" for f in schema["fields"])
-    client.insert(COLLECTION, [
-        {"text": c.page_content, "vector": v, "filename": filename, "domain": domain,
-         "chunk_id": c.metadata["chunk_id"], **({"locator": c.metadata["locator"]} if with_locator else {})}
-        for c, v in zip(chunks, vectors)
-    ])
+    limit = int(os.getenv("MAX_PDF_BYTES", "26214400"))
+    if limit < 1 or pdf_path.stat().st_size > limit:
+        raise ValueError("PDF exceeds size limit")
+    data = pdf_path.read_bytes()
+    if not data.startswith(b"%PDF-") or len(data) > limit:
+        raise ValueError("invalid PDF")
+    digest = hashlib.sha256(data).hexdigest()
+    chunks = split_pdf(data, filename, domain)
+    texts = [chunk.page_content for chunk in chunks]
+    with WRITE_LOCK:
+        client = get_client()
+        present = client.has_collection(COLLECTION)
+        if present:
+            schema = client.describe_collection(COLLECTION)
+            validate_collection(EMBEDDING_CONFIG, schema)
+            locator = any(f["name"] == "locator" for f in schema["fields"])
+            prior = existing(client, COLLECTION, filename, domain, digest, texts, locator)
+            if prior:
+                return {"filename": prior, "domain": domain, "chunks_indexed": len(texts), "duplicate": True}
 
-    return {"filename": filename, "domain": domain, "chunks_indexed": len(chunks)}
+        vectors = get_embeddings().embed_documents(texts)
+        if not vectors or len(vectors) != len(chunks):
+            raise ValueError("Incomplete embedding batch")
+        if not present:
+            index_params, _ = _build_index_params()
+            retrieval.create_collection(client, COLLECTION, len(vectors[0]), index_params,
+                                        EMBEDDING_CONFIG.metadata(len(vectors[0])))
+            locator = True
+        rows = []
+        for chunk, vector in zip(chunks, vectors):
+            row = {"text": chunk.page_content, "vector": vector, "filename": filename,
+                   "domain": domain, "chunk_id": chunk.metadata["chunk_id"]}
+            if locator:
+                row["locator"] = {**chunk.metadata["locator"], "sha256": digest}
+            rows.append(row)
+        try:
+            result = client.insert(COLLECTION, rows)
+            if result["insert_count"] != len(rows):
+                raise RuntimeError("Incomplete Milvus insert")
+        finally:
+            SEARCH.clear()
+        INDEX.labels("inserted").inc()
+        return {"filename": filename, "domain": domain, "chunks_indexed": len(rows), "duplicate": False}
 
 
 @mcp.tool
 def vector_search(query: str, domain: str = "All", top_k: int = 4) -> Dict[str, Any]:
     """Search indexed paper chunks. domain: AI | Security | Other | All."""
-    return _search(query, domain, top_k, RETRIEVAL_MODE, RETRIEVAL_RERANK)
+    key = (query, domain, top_k, RETRIEVAL_MODE, RETRIEVAL_RERANK)
+    return SEARCH.get(key, lambda: _search(query, domain, top_k, RETRIEVAL_MODE,
+                                          RETRIEVAL_RERANK, cache_query=True),
+                      lambda r: bool(r["results"]) and (not RETRIEVAL_RERANK or r["reranked"]))
 
 
 @mcp.tool

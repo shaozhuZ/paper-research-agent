@@ -435,3 +435,5 @@ It also compared three Milvus index types on the same 2,998 chunks (from before 
 Embedding took ~47 s in every case, so index choice barely matters for ingestion at this size. IVF_PQ is about 9x smaller than HNSW at some cost in recall; DiskANN is built for disk-resident indexes far larger than this one and gains nothing here. HNSW is what the system uses.
 
 Course demo videos (course version): [functional demo](https://drive.google.com/file/d/1WAJR-9c0TGYAs5xYudgf5YG1yrNYmmVG/view?usp=sharing), [code walkthrough](https://drive.google.com/file/d/1IWi8nq0XTAKhtk53FBtC684qcUNB0XFm/view?usp=sharing).
+
+[Upload jobs, caching, Prometheus metrics and load tests](docs/operations.md)

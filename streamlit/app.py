@@ -73,6 +73,44 @@ def fetch_stats(api_base: str):
     return None
 
 
+st.session_state.setdefault("pending", {})
+st.session_state.setdefault("index_notes", [])
+
+
+def job_progress():
+    changed = False
+    for job_id, name in list(st.session_state.pending.items()):
+        try:
+            response = requests.get(f"{LANGGRAPH_API_BASE}/upload/jobs/{job_id}", timeout=5)
+            if response.status_code == 404:
+                del st.session_state.pending[job_id]
+                st.session_state.index_notes.append(("error", f"Unknown job for {name}"))
+                changed = True
+                continue
+            response.raise_for_status()
+            job = response.json()
+        except requests.RequestException:
+            st.warning(f"Waiting for status of {name}")
+            continue
+        if job["status"] in ("queued", "running"):
+            st.caption(f"{name} · {job['status']}")
+            continue
+        del st.session_state.pending[job_id]
+        changed = True
+        if job["status"] == "done":
+            detail = job["detail"]
+            if detail.get("duplicate"):
+                st.session_state.index_notes.append(("info", f"{name} already indexed as {detail['filename']}"))
+            else:
+                st.session_state.upload_history.append({"name": name, "domain": job["domain"]})
+                st.session_state.index_notes.append(("success", f"Indexed {name}"))
+        else:
+            st.session_state.index_notes.append(("error", f"{name}: {job['error']} Request {job['request_id']}"))
+    if changed:
+        fetch_stats.clear()
+        st.rerun()
+
+
 # ───────────────── Sidebar ─────────────────
 with st.sidebar:
     st.title("Paper Management")
@@ -96,17 +134,10 @@ with st.sidebar:
             st.warning("Please select at least one PDF file first.")
         else:
             for uploaded_file in uploaded_files:
-                if any(
-                    h["name"] == uploaded_file.name
-                    for h in st.session_state.upload_history
-                ):
-                    st.warning(f'"{uploaded_file.name}" already uploaded, skipping.')
-                    continue
-
                 with st.spinner(f"Uploading {uploaded_file.name}..."):
                     try:
                         resp = requests.post(
-                            f"{LANGGRAPH_API_BASE}/upload",
+                            f"{LANGGRAPH_API_BASE}/upload/jobs",
                             files={
                                 "file": (
                                     uploaded_file.name,
@@ -121,20 +152,15 @@ with st.sidebar:
                         # If the status code is not right, going to the except logic
                         resp.raise_for_status()
 
-                        st.session_state.upload_history.append(
-                            {"name": uploaded_file.name, "domain": domain}
-                        )
-
-                        st.success(f"{uploaded_file.name} indexed to {domain}")
-
+                        st.session_state.pending[resp.json()["id"]] = uploaded_file.name
                     except requests.exceptions.ConnectionError:
                         st.error("Cannot connect to backend.")
                     except Exception as e:
                         st.error(f"{uploaded_file.name} upload failed: {e}")
-            # clear cache
-            fetch_stats.clear()
-            # The page updates immediately
-            st.rerun()
+    for level, message in st.session_state.index_notes:
+        getattr(st, level)(message)
+    st.session_state.index_notes.clear()
+    st.fragment(run_every=3 if st.session_state.pending else None)(job_progress)()
 
     st.divider()
     st.subheader("Index Statistics")

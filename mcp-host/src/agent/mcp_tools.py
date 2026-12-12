@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 from typing import Any
 
 from langchain_core.tools import BaseTool
@@ -19,6 +20,9 @@ from langchain_mcp_adapters.tools import load_mcp_tools
 logger = logging.getLogger(__name__)
 
 SERVER = "research_tools"
+INDEX_TIMEOUT = int(os.getenv("INDEX_TIMEOUT_S", "300"))
+if INDEX_TIMEOUT <= 0:
+    raise ValueError("INDEX_TIMEOUT_S must be positive")
 
 
 class ToolCallError(RuntimeError):
@@ -116,7 +120,8 @@ class MCPToolbox:
         if self._session is None:
             raise RuntimeError("MCPToolbox.start() was not called")
         result = await asyncio.wait_for(
-            self._session.call_tool(name, arguments), timeout=self.call_timeout_s
+            self._session.call_tool(name, arguments),
+            timeout=INDEX_TIMEOUT if name == "index_paper" else self.call_timeout_s
         )
         text = "\n".join(getattr(c, "text", "") for c in (result.content or []))
         if result.isError:

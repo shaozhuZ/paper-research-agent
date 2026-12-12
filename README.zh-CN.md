@@ -435,3 +435,5 @@ data: {"type": "done", "result": { ...和 /invoke 相同... }}
 课程演示视频（课程版）：[功能演示](https://drive.google.com/file/d/1WAJR-9c0TGYAs5xYudgf5YG1yrNYmmVG/view?usp=sharing)、[代码讲解](https://drive.google.com/file/d/1IWi8nq0XTAKhtk53FBtC684qcUNB0XFm/view?usp=sharing)。
 
 [第二阶段双证据检索评测与 PDF 版面解析实验](eval/phase2.md)
+
+[异步入库、缓存、Prometheus 指标及压测说明](docs/operations.md)

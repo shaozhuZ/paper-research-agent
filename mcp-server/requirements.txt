@@ -7,3 +7,4 @@ langchain-core
 # client line matching the Milvus 2.5 server in docker-compose
 pymilvus>=2.5.4,<2.6
 pypdf==6.19.0
+prometheus-client>=0.21,<1

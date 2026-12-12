@@ -77,14 +77,24 @@ def test_invoke_rejects_unknown_domain(client):
     assert client.post("/invoke", json={"query": "q", "domain": "Bio"}).status_code == 422
 
 
+def pdf():
+    import io
+    from pypdf import PdfWriter
+    buf = io.BytesIO()
+    writer = PdfWriter()
+    writer.add_blank_page(width=200, height=200)
+    writer.write(buf)
+    return buf.getvalue()
+
+
 def test_upload_validates_domain(client):
-    r = client.post("/upload", files={"file": ("a.pdf", b"%PDF")}, data={"domain": "Bio"})
+    r = client.post("/upload", files={"file": ("a.pdf", pdf())}, data={"domain": "Bio"})
     assert r.status_code == 400
-    r = client.post("/upload", files={"file": ("a.pdf", b"%PDF")}, data={"domain": "AI"})
+    r = client.post("/upload", files={"file": ("a.pdf", pdf())}, data={"domain": "AI"})
     assert r.status_code == 200 and r.json()["detail"]["chunks_indexed"] == 5
     # the PDF is saved under its content hash and passed to the tool by path
     saved = list(client.upload_dir.glob("*.pdf"))
-    assert len(saved) == 1 and saved[0].read_bytes() == b"%PDF"
+    assert len(saved) == 1 and saved[0].read_bytes() == pdf()
 
 
 def test_stats_and_ok(client):
@@ -117,3 +127,67 @@ def test_invoke_stream_reports_errors_as_an_event(client):
     events = _events(client.post("/invoke/stream", json={"query": "boom", "domain": "AI"}))
     assert [e["type"] for e in events] == ["delta", "error"]
     assert events[-1]["detail"] == "agent failed: RuntimeError: model connection reset"
+
+
+def test_upload_limits(client, monkeypatch):
+    for name, data, status in [("bad.txt", pdf(), 400), ("fake.pdf", b"abc", 415),
+                               ("broken.pdf", b"%PDF-1.4", 422)]:
+        response = client.post("/upload", files={"file": (name, data)}, data={"domain": "AI"})
+        assert response.status_code == status
+    monkeypatch.setattr("api.uploads.MAX_BYTES", 12)
+    response = client.post("/upload/jobs", files={"file": ("x.pdf", pdf())}, data={"domain": "AI"})
+    assert response.status_code == 413
+    assert not list(client.upload_dir.glob("*.pdf"))
+
+
+def test_background_upload(client):
+    import time
+    r = client.post("/upload/jobs", files={"file": ("x.pdf", pdf())}, data={"domain": "AI"})
+    assert r.status_code == 202
+    for _ in range(100):
+        job = client.get("/upload/jobs/" + r.json()["id"]).json()
+        if job["status"] == "done":
+            break
+        time.sleep(0.01)
+    assert job["detail"]["chunks_indexed"] == 5
+    assert "path" not in job and job["request_id"] == r.headers["x-request-id"]
+    metrics = client.get("/metrics").text
+    assert "paper_http_seconds" in metrics and job["id"] not in metrics
+    assert 'paper_jobs_total{outcome="done"}' in metrics
+
+
+@pytest.mark.anyio
+async def test_recover_jobs_without_replaying_running(tmp_path):
+    import asyncio
+    from api.uploads import Jobs
+    from unittest.mock import AsyncMock
+    agent = AsyncMock()
+    agent.call_tool.return_value = {"chunks_indexed": 1}
+    old = Jobs(agent, tmp_path)
+    for state in ("queued", "running", "done"):
+        old.save(dict(id=state, status=state, path="x", domain="AI", filename="a.pdf", request_id="r"))
+    jobs = Jobs(agent, tmp_path)
+    worker = asyncio.create_task(jobs.worker())
+    try:
+        async with asyncio.timeout(3):
+            while jobs.recovery:
+                await asyncio.sleep(0.01)
+        assert jobs.load("queued")["status"] == "done"
+        assert jobs.load("running")["status"] == "failed"
+        agent.call_tool.assert_awaited_once()
+    finally:
+        worker.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await worker
+
+
+@pytest.mark.anyio
+async def test_full_queue_rejects_before_staging(tmp_path, monkeypatch):
+    from api import uploads
+    monkeypatch.setattr(uploads, "CAPACITY", 1)
+    jobs = uploads.Jobs(FakeAgent(), tmp_path)
+    jobs.admitted = 1
+    with pytest.raises(server.HTTPException) as exc:
+        await jobs.submit(None, "AI")
+    assert exc.value.status_code == 429
+    assert not list(tmp_path.iterdir())

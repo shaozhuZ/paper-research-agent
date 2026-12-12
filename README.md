@@ -403,6 +403,8 @@ Read from `.env` by docker compose. `.env.example` has the evaluated settings; t
 
 ---
 
+[Phase 2 retrieval pilot and PDF layout experiment](eval/phase2.md)
+
 ## Limitations
 
 - **Single-hop questions only.** Every evaluation question is answered by one passage. Questions that compare papers or combine several passages aren't measured, and the fast path's one search may not be enough for them.

@@ -430,3 +430,5 @@ data: {"type": "done", "result": { ...和 /invoke 相同... }}
 三种情况下 embedding 都花了约 47 秒，所以在这个规模下，索引类型对入库时间影响不大。IVF_PQ 比 HNSW 小约 9 倍，代价是一定的召回率损失；DiskANN 是为远大于此的磁盘常驻索引设计的，在这里没有优势。系统使用的是 HNSW。
 
 课程演示视频（课程版）：[功能演示](https://drive.google.com/file/d/1WAJR-9c0TGYAs5xYudgf5YG1yrNYmmVG/view?usp=sharing)、[代码讲解](https://drive.google.com/file/d/1IWi8nq0XTAKhtk53FBtC684qcUNB0XFm/view?usp=sharing)。
+
+[第二阶段双证据检索评测与 PDF 版面解析实验](eval/phase2.md)

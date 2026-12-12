@@ -20,3 +20,10 @@ def test_doi():
     assert chunking.document_doi("", "Title\nhttps://doi.org/10.1234/A") == "10.1234/A"
     assert chunking.document_doi("", "doi:10.1234/a\ndoi:10.1234/b") is None
     assert chunking.document_doi("", "See 10.1234/other") is None
+
+
+def test_layout_blocks():
+    blocks = list(chunking.layout_blocks("2 Results\nText.\nTable 1\nA     B\n1     2\n\nx = y + z"))
+    assert [b[1] for b in blocks] == ["heading", "text", "table", "equation"]
+    assert blocks[2] == ("2 Results", "table", "Table 1\nA     B\n1     2")
+    assert blocks[-1][0] == "2 Results"

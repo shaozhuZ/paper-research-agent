@@ -120,14 +120,14 @@ async def test_agent_run_with_fallback(server):
     assert recs[1]["url"] == ""  # URL lookup is switched off
     assert set(out) == {"answer", "papers", "recommended_papers", "language", "contexts", "usage"}
     assert out["usage"]["llm_turns"] == 2
-    assert out["usage"]["tool_calls"] == ["vector_search"]
+    assert out["usage"]["tool_calls"] == ["vector_search", "vector_search"]
     # only the chunks from the LLM's vector_search call, not the fallback's
     assert [c["filename"] for c in out["contexts"]] == ["distill.pdf", "specdec.pdf", "paged.pdf", "effnet.pdf"]
 
 
 async def test_fast_mode_single_call(server):
     # fake vector_search returns distill, specdec, paged, effnet in that order
-    reply = AIMessage(content='```json\n{"answer": "Soft targets from a large model.", "sources": [2, 1, 9]}\n```')
+    reply = AIMessage(content='```json\n{"answer": "Soft targets from a large model.", "sources": [2, 1, 2]}\n```')
     llm = ScriptedLLM(script=[reply])
     cfg = replace(_cfg(server["port"]), agent_mode="fast", fast_context_k=3, fast_search_k=4)
     agent = await ResearchAgent.create(cfg, llm=llm)
@@ -137,7 +137,7 @@ async def test_fast_mode_single_call(server):
         await agent.close()
     assert out["answer"] == "Soft targets from a large model."
     assert llm.script == []  # exactly one model call
-    # sources follow the cited passages (9 is out of range and ignored)
+    # sources follow the cited passages (duplicate ignored)
     assert [p["title"] for p in out["papers"]] == ["specdec.pdf", "distill.pdf"]
     # recommendations come from the other search hits, never from the model
     assert [p["title"] for p in out["recommended_papers"]] == ["paged.pdf", "effnet.pdf"]
@@ -148,7 +148,7 @@ async def test_fast_mode_single_call(server):
 
 
 async def test_fast_mode_plain_text_reply(server):
-    # a model that ignores the JSON instruction still produces an answer
+    # a model that ignores the JSON instruction must fail closed
     llm = ScriptedLLM(script=[AIMessage(content="Distillation trains a small model.")])
     cfg = replace(_cfg(server["port"]), agent_mode="fast", fast_context_k=2, fast_search_k=4)
     agent = await ResearchAgent.create(cfg, llm=llm)
@@ -156,8 +156,8 @@ async def test_fast_mode_plain_text_reply(server):
         out = await agent.run("What is distillation?", "English", "AI")
     finally:
         await agent.close()
-    assert out["answer"] == "Distillation trains a small model."
-    assert [p["title"] for p in out["papers"]] == ["distill.pdf", "specdec.pdf"]
+    assert out["usage"]["evidence_status"] == "invalid_output"
+    assert out["papers"] == [] and "Distillation" not in out["answer"]
 
 
 async def test_agent_recovers_after_tool_server_restart(server):
@@ -240,6 +240,7 @@ async def test_fast_mode_survives_flaky_search(server):
         out = await agent.run("flaky:what is distillation?", "English", "AI")
     finally:
         await agent.close()
+    assert out["usage"]["tool_calls"] == ["vector_search"] * 2
     assert out["answer"] == "Soft targets."
     assert [c["filename"] for c in out["contexts"]] == ["distill.pdf", "specdec.pdf"]
 
@@ -305,7 +306,7 @@ async def test_fast_mode_streams_answer_text(server):
     finally:
         await agent.close()
     deltas = [e["text"] for e in events if e["type"] == "delta"]
-    assert len(deltas) > 3  # arrived in pieces, not all at the end
+    assert len(deltas) == 1  # validated before display
     assert "".join(deltas) == "Soft targets from a large model."  # no JSON leaked into the text
     assert [e["type"] for e in events][-1] == "done"
     result = events[-1]["result"]
@@ -350,3 +351,22 @@ async def test_fast_path_is_traced_as_one_tree(server, streamed):
     # the root run ends with the answer, not with a list of streamed deltas
     outputs = [c.kwargs.get("outputs") for c in client.update_run.call_args_list if c.kwargs.get("run_id") == root["id"]]
     assert outputs and outputs[-1]["answer"] == "Soft targets."
+
+
+async def test_no_evidence_and_invalid_stream(server):
+    llm = ScriptedLLM(script=[AIMessage(content='{"answer":"unsupported","sources":[99]}')])
+    cfg = replace(_cfg(server["port"]), agent_mode="fast", fast_context_k=2, fast_search_k=4)
+    agent = await ResearchAgent.create(cfg, llm=llm)
+    try:
+        empty = await agent.run("empty", "English", "AI")
+        assert empty["usage"]["llm_turns"] == 0
+        assert empty["usage"]["evidence_status"] == "insufficient_evidence"
+        assert not empty["papers"] and not empty["contexts"]
+        events = [e async for e in agent.stream("test", "English", "AI")]
+        assert "unsupported" not in str(events)
+        result = events[-1]["result"]
+        assert result["usage"]["evidence_status"] == "invalid_output"
+        assert not result["papers"] and not result["usage"]["cited"]
+        assert result["contexts"][0]["locator"]["page"] == 1
+    finally:
+        await agent.close()

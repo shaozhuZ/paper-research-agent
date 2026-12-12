@@ -291,7 +291,7 @@ python eval/calibrate.py sheet --judged fast3_j2                             # h
 
 **Tool errors.** Errors from tools the model calls go back to the model as tool messages, so it can correct itself. Errors from tools the code calls directly have no model to handle them: read-only tools are retried once (the usual cause is a transient 503 from the embedding API), writes like `index_paper` are not, and the optional recommendation backfill degrades to fewer recommendations instead of failing the request.
 
-**Streaming with structured output.** Strict JSON output and token streaming don't fit together naturally: the model streams `{"answer": "...", "sources": [...]}`, which isn't parseable until it's complete, and forwarding it raw would show JSON to the user. `AnswerStream` (`parsing.py`) extracts the `answer` string incrementally as tokens arrive, waiting for escape sequences and surrogate pairs to complete before emitting them. `/invoke/stream` sends these as server-sent events, then one final event with the same payload as `/invoke`.
+**Citation checks.** Fast mode validates the complete response before sending one SSE delta and done. Empty searches skip generation. Missing evidence or invalid output produces a refusal with empty papers. See usage.evidence_status (cited, insufficient_evidence, invalid_output) and usage.cited (one-based indices into contexts). Loop checks retrieved filenames only (paper_only). Neither check proves semantic support for individual claims.
 
 **Observability.** With `LANGSMITH_TRACING=true`, each fast-path request is recorded as one tree (`fast_answer` → `vector_search` + the model call) with inputs, outputs, timings and token counts. Per-request usage is also returned by `/invoke`, which is what the eval scripts aggregate.
 
@@ -366,9 +366,7 @@ python scripts/bench_latency.py --n 30 --concurrency 1 --label after
 `POST /invoke/stream` takes the same body and returns `text/event-stream`:
 
 ```
-data: {"type": "delta", "text": "vLLM uses physical "}
-data: {"type": "delta", "text": "block sharing so most"}
-...
+data: {"type": "delta", "text": "vLLM uses physical block sharing."}
 data: {"type": "done", "result": { ...same as /invoke... }}
 ```
 
@@ -412,7 +410,7 @@ Read from `.env` by docker compose. `.env.example` has the evaluated settings; t
 - **Small, easy corpus.** 30 papers in three unrelated domains: finding the right paper is trivial, so retrieval results only say something about finding the right passage.
 - **Answers tend to leave out secondary points** (the largest group of remaining misses). One known wrong answer (q003) says the passages don't name a brain region when they do; the list is probably split across lines by PDF table extraction.
 - **No conversation memory.** Each question is answered on its own.
-- **Paper links are empty.** The Semantic Scholar lookup was removed from the answer path because of rate limits; resolving links once at indexing time would bring them back without the latency.
+- **Source locations.** Fresh collections indexed from PDFs include contexts[].locator with one-based PDF page and end_page plus optional doi from metadata or a labelled first-page header. DOI values are unverified. Legacy collections remain readable without locators. Reindex the PDFs into a separate new collection and verify it before switching. Vector-only migrations cannot reconstruct page locations.
 - **Language is chosen by the user**, not detected, and PDFs must contain extractable text (no OCR).
 
 ---

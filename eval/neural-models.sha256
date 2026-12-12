@@ -1,0 +1,4 @@
+6fd5d72fe4589f189f8ebc006442dbb529bb7ce38f8082112682524616046452  all-MiniLM-L6-v2/model.onnx
+be50c3628f2bf5bb5e3a7f17b1f74611b2561a3a27eeab05e5aa30f411572037  all-MiniLM-L6-v2/tokenizer.json
+5d3e70fd0c9ff14b9b5169a51e957b7a9c74897afd0a35ce4bd318150c1d4d4a  ms-marco-MiniLM-L-6-v2/model.onnx
+d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66  ms-marco-MiniLM-L-6-v2/tokenizer.json

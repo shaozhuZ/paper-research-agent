@@ -38,6 +38,7 @@ def create_collection(client: MilvusClient, name: str, dim: int, dense_index: di
     schema.add_field("filename", DataType.VARCHAR, max_length=1024)
     schema.add_field("domain", DataType.VARCHAR, max_length=32)
     schema.add_field("chunk_id", DataType.INT64)
+    schema.add_field("locator", DataType.JSON, nullable=True)
     schema.add_function(Function(
         name="text_bm25",
         function_type=FunctionType.BM25,
@@ -60,6 +61,7 @@ def _hits(res: Any) -> list[dict[str, Any]]:
             "filename": ent.get("filename", ""),
             "domain": ent.get("domain", ""),
             "chunk_id": int(ent.get("chunk_id", -1)),
+            "locator": ent.get("locator"),
             "score": float(hit.get("distance", 0.0)),
         })
     return out
@@ -77,20 +79,22 @@ def search(
     dense_params: dict,
     candidates: int,
     rrf_k: int,
+    with_locator: bool = False,
 ) -> list[dict[str, Any]]:
     """query_vector is only needed for dense and hybrid."""
     if mode not in MODES:
         raise ValueError(f"mode must be one of {MODES}")
+    fields = OUTPUT_FIELDS + (["locator"] if with_locator else [])
     filt = expr or ""
 
     if mode == "dense":
         res = client.search(collection, data=[query_vector], anns_field="vector", limit=top_k,
-                            filter=filt, search_params=dense_params, output_fields=OUTPUT_FIELDS)
+                            filter=filt, search_params=dense_params, output_fields=fields)
         return _hits(res)
 
     if mode == "bm25":
         res = client.search(collection, data=[query], anns_field="sparse", limit=top_k,
-                            filter=filt, search_params={"metric_type": "BM25"}, output_fields=OUTPUT_FIELDS)
+                            filter=filt, search_params={"metric_type": "BM25"}, output_fields=fields)
         return _hits(res)
 
     # hybrid: take a deeper candidate list from each side, then merge by rank.
@@ -100,7 +104,7 @@ def search(
         AnnSearchRequest([query_vector], "vector", dense_params, limit=depth, expr=filt or None),
         AnnSearchRequest([query], "sparse", {"metric_type": "BM25"}, limit=depth, expr=filt or None),
     ]
-    res = client.hybrid_search(collection, requests, RRFRanker(rrf_k), limit=top_k, output_fields=OUTPUT_FIELDS)
+    res = client.hybrid_search(collection, requests, RRFRanker(rrf_k), limit=top_k, output_fields=fields)
     return _hits(res)
 
 

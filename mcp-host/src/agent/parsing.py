@@ -165,3 +165,31 @@ def _partial_json_string(buf: str) -> str:
     if text and "\ud800" <= text[-1] <= "\udbff":
         text = text[:-1]
     return text
+
+
+def refusal(language: str) -> str:
+    return {
+        "Chinese": "检索到的原文不足以支持可靠回答。",
+        "Spanish": "Los fragmentos recuperados no permiten dar una respuesta fiable.",
+        "French": "Les extraits obtenus ne permettent pas de répondre avec certitude.",
+        "Italian": "I passaggi recuperati non consentono una risposta affidabile.",
+    }.get(language, "The retrieved passages do not support a reliable answer.")
+
+
+def checked_answer(raw: str, count: int, language: str) -> tuple[str, list[int], str]:
+    """Accept a single JSON object, optionally fenced. Never echo malformed output."""
+    text = raw.strip()
+    if text.startswith('```') and text.endswith('```'):
+        text = text[3:-3].removeprefix("json").strip()
+    try:
+        data = json.loads(text)
+    except ValueError:
+        data = None
+    if isinstance(data, dict):
+        answer, sources = data.get("answer"), data.get("sources")
+        if isinstance(answer, str) and answer.strip() and isinstance(sources, list):
+            if all(type(n) is int and 1 <= n <= count for n in sources):
+                if sources:
+                    return answer.strip(), list(dict.fromkeys(sources)), "cited"
+                return refusal(language), [], "insufficient_evidence"
+    return refusal(language), [], "invalid_output"

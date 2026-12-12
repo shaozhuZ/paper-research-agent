@@ -30,7 +30,9 @@ def translate(text: str, source_lang: str, target_lang: str) -> dict:
 @mcp.tool
 def vector_search(query: str, domain: str = "All", top_k: int = 4) -> dict:
     _maybe_fail(query)
-    return {"results": [{"content": f"chunk about {f}", "filename": f, "domain": "AI", "score": 0.9, "chunk_id": i}
+    if query == "empty":
+        return {"results": []}
+    return {"results": [{"content": f"chunk about {f}", "filename": f, "domain": "AI", "score": 0.9, "chunk_id": i, "locator": {"page": i+1, "end_page": i+1, "doi": None}}
                         for i, f in enumerate(CORPUS[:top_k])]}
 
 

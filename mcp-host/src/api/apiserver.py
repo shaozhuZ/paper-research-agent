@@ -46,6 +46,7 @@ class Context(BaseModel):
     filename: str
     chunk_id: int
     content: str
+    locator: dict[str, Any] | None = None
 
 
 class InvokeResponse(BaseModel):
@@ -123,8 +124,7 @@ async def invoke(req: InvokeRequest, request: Request) -> InvokeResponse:
 
 @app.post("/invoke/stream")
 async def invoke_stream(req: InvokeRequest, request: Request) -> StreamingResponse:
-    """Same as /invoke, as server-sent events: "delta" events with answer text as it is
-    written, then one "done" event carrying the full /invoke response (or an "error")."""
+    """Same as /invoke, as server-sent events: "delta" events with validated answer text, then one "done" event carrying the full /invoke response (or an "error")."""
     agent = _agent(request)
 
     async def events():

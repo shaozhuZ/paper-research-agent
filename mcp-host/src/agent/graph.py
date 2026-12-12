@@ -7,6 +7,7 @@ called asynchronously, and the output is validated with Pydantic.
 from __future__ import annotations
 
 import asyncio
+from contextvars import ContextVar
 import logging
 import time
 from typing import Annotated, Any, AsyncIterator, TypedDict
@@ -22,7 +23,8 @@ from agent.llm import json_output, make_llm
 from agent.logging_setup import log_fields
 from agent.mcp_tools import MCPToolbox, ToolCallError
 from agent.parsing import (
-    AnswerStream,
+    checked_answer,
+    refusal,
     FinalAnswer,
     Paper,
     content_to_text,
@@ -45,7 +47,7 @@ SYSTEM_PROMPT = """
 2. Call vector_search() with the English query and the specified domain filter.
 3. Using ONLY the retrieved context, generate a thorough answer in English.
 4. If the target language is not English, call translate() to convert the answer to the target language.
-5. Return the final answer, 2 reference papers, and 2 recommended papers.
+5. Return the final answer, up to 2 reference papers, and 2 recommended papers.
 
 #Output format:
 Always respond with a JSON object in this exact format:
@@ -65,7 +67,7 @@ Always respond with a JSON object in this exact format:
 - Never fabricate information. Only use what is in the retrieved context.
 - If no relevant context is found, say so clearly in the target language.
 - Always respond with valid JSON. No extra text outside the JSON.
-- Always include exactly 2 source papers in "papers".
+- Include only retrieved filenames supporting the answer, up to 2, or none for insufficient evidence, in "papers".
 - Always include exactly 2 additional papers in "recommended_papers", and do not duplicate titles from "papers".
 - Once you have generated the final JSON output, stop immediately. Do not make any additional tool calls after returning the JSON.
 """
@@ -75,7 +77,7 @@ FAST_PROMPT = """You answer questions about academic papers using only the numbe
 
 Rules:
 - Every statement in the answer must be directly supported by a passage. Do not add background knowledge, or purposes, consequences or importance that the passages do not state.
-- If the passages don't contain the answer, say so plainly instead of guessing.
+- If the passages don't contain the answer, return an empty "sources" array and explain that evidence is insufficient.
 - Give a complete answer: include every detail in the passages that bears on the question (numbers, conditions, reasons, contrasts), not just the first fact that fits. Being complete never overrides the first rule.
 - Don't put passage numbers like [1] in the answer text; list them in "sources" instead.
 - Write the answer in {language}.
@@ -116,9 +118,8 @@ def _trace_inputs(inputs: dict[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in inputs.items() if k != "self"}
 
 
-def _final_event(events: list[dict[str, Any]]) -> Any:
-    # a streamed run is recorded with its final result, not every text delta
-    return events[-1].get("result") if events else None
+# Child tasks share this request's list, never another request's retries.
+_direct_calls: ContextVar[list[str] | None] = ContextVar("direct_calls", default=None)
 
 
 class AgentState(TypedDict):
@@ -165,7 +166,7 @@ def _retrieved_contexts(messages: list) -> list[dict[str, Any]]:
                 continue
             seen.add(key)
             out.append({"filename": hit.get("filename", ""), "chunk_id": hit.get("chunk_id", -1),
-                        "content": hit.get("content", "")})
+                        "content": hit.get("content", ""), "locator": hit.get("locator")})
     return out
 
 
@@ -243,11 +244,17 @@ class ResearchAgent:
 
     async def call_tool(self, name: str, **arguments: Any) -> Any:
         """Direct tool call (no LLM) that survives a dropped MCP session."""
+        async def attempt():
+            calls = _direct_calls.get()
+            if calls is not None:
+                calls.append(name)
+            return await self.toolbox.call(name, **arguments)
+
         if not await self.toolbox.healthy():
             logger.warning("MCP session is down before %s, reconnecting", name)
             await self.reconnect()
         try:
-            return await self.toolbox.call(name, **arguments)
+            return await attempt()
         except ToolCallError as e:
             # the tool ran and reported an error, so reconnecting won't help. For reads,
             # one retry covers the usual cause (a transient upstream 503/429).
@@ -255,15 +262,22 @@ class ResearchAgent:
                 raise
             logger.warning("%s reported an error, retrying once: %s", name, e)
             await asyncio.sleep(self.tool_retry_delay_s)
-            return await self.toolbox.call(name, **arguments)
+            return await attempt()
         except Exception:
             if await self.toolbox.healthy():
                 raise
             logger.warning("MCP session dropped during %s, reconnecting and retrying", name)
             await self.reconnect()
-            return await self.toolbox.call(name, **arguments)
+            return await attempt()
 
     async def run(self, query: str, language: str, domain: str) -> dict[str, Any]:
+        token = _direct_calls.set([])
+        try:
+            return await self._run_request(query, language, domain)
+        finally:
+            _direct_calls.reset(token)
+
+    async def _run_request(self, query: str, language: str, domain: str) -> dict[str, Any]:
         if self.cfg.agent_mode == "fast":
             # tool calls go through call_tool, which already reconnects a dropped session
             return self._strip(await asyncio.wait_for(
@@ -301,37 +315,19 @@ class ResearchAgent:
         """Search once, answer with one model call. No tool loop, so no step limit to hit."""
         t0 = time.perf_counter()
         hits, passages, messages = await self._fast_prompt(query, language, domain)
+        if not passages:
+            return await self._fast_result(None, hits, passages, query, language, domain, t0)
         t_llm = time.perf_counter()
         reply = await self.fast_llm.ainvoke(messages)
         reply.response_metadata["latency_ms"] = round((time.perf_counter() - t_llm) * 1000)
         return await self._fast_result(reply, hits, passages, query, language, domain, t0)
 
-    @traceable(name="fast_answer", process_inputs=_trace_inputs, reduce_fn=_final_event)
     async def stream(self, query: str, language: str, domain: str) -> AsyncIterator[dict[str, Any]]:
-        """Like run(), but yields the answer text as the model writes it.
-
-        Events: {"type": "delta", "text": ...} while generating, then one
-        {"type": "done", "result": ...} with the same payload run() returns.
-        Only the fast path streams; loop mode sends just the final event.
-        """
-        if self.cfg.agent_mode != "fast":
-            yield {"type": "done", "result": await self.run(query, language, domain)}
-            return
-        async with asyncio.timeout(self.cfg.request_timeout_s):
-            t0 = time.perf_counter()
-            hits, passages, messages = await self._fast_prompt(query, language, domain)
-            t_llm = time.perf_counter()
-            extractor, reply = AnswerStream(), None
-            async for chunk in self.fast_llm.astream(messages):
-                reply = chunk if reply is None else reply + chunk
-                text = extractor.feed(content_to_text(chunk.content))
-                if text:
-                    yield {"type": "delta", "text": text}
-            if reply is None:
-                reply = AIMessage(content="")
-            reply.response_metadata["latency_ms"] = round((time.perf_counter() - t_llm) * 1000)
-            result = await self._fast_result(reply, hits, passages, query, language, domain, t0)
-        yield {"type": "done", "result": self._strip(result)}
+        """Withhold model text until the source list has been validated."""
+        result = await self.run(query, language, domain)
+        if self.cfg.agent_mode == "fast":
+            yield {"type": "delta", "text": result["answer"]}
+        yield {"type": "done", "result": result}
 
     @traceable(run_type="tool", name="vector_search", process_inputs=_trace_inputs)
     async def _search(self, query: str, domain: str, top_k: int) -> Any:
@@ -340,7 +336,9 @@ class ResearchAgent:
     async def _fast_prompt(self, query: str, language: str, domain: str) -> tuple[list, list, list]:
         res = await self._search(query, domain if domain in DOMAINS else "All",
                                  max(self.cfg.fast_search_k, self.cfg.fast_context_k))
-        hits = [h for h in (res.get("results", []) if isinstance(res, dict) else []) if isinstance(h, dict)]
+        hits = [h for h in (res.get("results", []) if isinstance(res, dict) else []) if isinstance(h, dict)
+                and isinstance(h.get("filename"), str) and h["filename"].strip()
+                and isinstance(h.get("content"), str) and h["content"].strip()]
         passages = hits[: self.cfg.fast_context_k]
         messages = [
             SystemMessage(content=FAST_PROMPT.format(language=language)),
@@ -348,27 +346,25 @@ class ResearchAgent:
         ]
         return hits, passages, messages
 
-    async def _fast_result(self, reply: AIMessage, hits: list, passages: list, query: str,
+    async def _fast_result(self, reply: AIMessage | None, hits: list, passages: list, query: str,
                            language: str, domain: str, t0: float) -> dict[str, Any]:
-        raw = content_to_text(reply.content)
-        data = extract_json_object(raw) or {}
-        answer = str(data.get("answer") or "").strip() or raw.strip()
-        cited = [n for n in data.get("sources", []) if isinstance(n, int) and 1 <= n <= len(passages)]
-
-        # sources = papers of the passages the model cited; recommendations = other papers
-        # the search turned up. Both come from the index, so nothing is made up.
-        source_files = [passages[n - 1]["filename"] for n in cited] or [h["filename"] for h in passages]
-        papers = _distinct_papers(source_files)
+        if reply is None:
+            answer, cited, status = refusal(language), [], "insufficient_evidence"
+        else:
+            answer, cited, status = checked_answer(content_to_text(reply.content), len(passages), language)
+        source_files = [passages[n - 1]["filename"] for n in cited]
+        papers = _distinct_papers(source_files, limit=len(cited))
         recommended = _distinct_papers([h["filename"] for h in hits], exclude={p.title for p in papers})
-        if len(recommended) < 2:
+        fallback = bool(cited) and len(recommended) < 2
+        if fallback:
             recommended += await self.fallback_recommendations(
                 query, domain, exclude={p.title for p in papers + recommended}, needed=2 - len(recommended)
             )
 
-        stats = _trace_stats([reply])
-        stats["tool_calls"] = ["vector_search"]
+        stats = _trace_stats([reply] if reply is not None else [])
+        stats["tool_calls"] = list(_direct_calls.get() or [])
         latency_ms = round((time.perf_counter() - t0) * 1000)
-        log_fields(logger, "agent run", mode="fast", latency_ms=latency_ms, parsed_ok=bool(data),
+        log_fields(logger, "agent run", mode="fast", latency_ms=latency_ms, evidence_status=status,
                    cited=cited, **stats)
         return {
             "answer": answer,
@@ -376,9 +372,9 @@ class ResearchAgent:
             "recommended_papers": [p.model_dump() for p in recommended[:2]],
             "language": language,
             "contexts": [{"filename": h.get("filename", ""), "chunk_id": h.get("chunk_id", -1),
-                          "content": h.get("content", "")} for h in passages],
+                          "content": h.get("content", ""), "locator": h.get("locator")} for h in passages],
             "usage": {**stats, "latency_ms": latency_ms, "model": self.cfg.llm_model, "mode": "fast",
-                      "cited": cited},
+                      "cited": cited, "evidence_status": status},
         }
 
     @staticmethod
@@ -401,11 +397,18 @@ class ResearchAgent:
         )
         raw = content_to_text(out["messages"][-1].content)
         final, parsed_ok = parse_final_answer(raw)
+        contexts = _retrieved_contexts(out["messages"])
+        available = {c["filename"] for c in contexts if c["content"].strip()}
+        final.papers = [Paper(title=p.title) for p in final.papers if p.title in available]
+        if not parsed_ok or not final.answer.strip() or not final.papers:
+            final = FinalAnswer(answer=refusal(language))
         result = await self._assemble(final, query, domain, language)
 
         stats = _trace_stats(out["messages"])
         result["_tool_errors"] = stats["tool_errors"]
-        result["contexts"] = _retrieved_contexts(out["messages"])
+        result["contexts"] = contexts
+        stats["tool_calls"].extend(_direct_calls.get() or [])
+        stats["evidence_status"] = "paper_only" if final.papers else "insufficient_evidence"
         latency_ms = round((time.perf_counter() - t0) * 1000)
         result["usage"] = {**stats, "latency_ms": latency_ms, "model": self.cfg.llm_model, "mode": "loop"}
         log_fields(
@@ -421,7 +424,7 @@ class ResearchAgent:
     async def _assemble(self, final: FinalAnswer, query: str, domain: str, language: str) -> dict[str, Any]:
         papers = dedupe_papers(final.papers, limit=2)
         recommended = dedupe_papers(final.recommended_papers, exclude={p.title for p in papers}, limit=2)
-        fallback_used = len(recommended) < 2
+        fallback_used = bool(papers) and len(recommended) < 2
         if fallback_used:
             recommended += await self.fallback_recommendations(
                 query, domain, exclude={p.title for p in papers + recommended}, needed=2 - len(recommended)

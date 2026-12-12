@@ -266,11 +266,18 @@ if st.session_state.last_result:
     contexts = res.get("contexts") or []
     cited = [n for n in usage.get("cited", []) if 1 <= n <= len(contexts)]
     if contexts:
-        st.subheader("Passages used")
+        st.subheader("Cited passages" if cited else "Retrieved passages (no passage citations)")
         order = cited or list(range(1, len(contexts) + 1))
         for n in order:
             c = contexts[n - 1]
-            with st.expander(f"[{n}] {c['filename']} · chunk {c['chunk_id']}", expanded=(n == order[0])):
+            loc = c.get("locator") or {}
+            page, end = loc.get("page"), loc.get("end_page")
+            label = f"[{n}] {c['filename']} · chunk {c['chunk_id']}"
+            if page:
+                label += f" · PDF p. {page}" if page == end else f" · PDF pp. {page}–{end}"
+            with st.expander(label, expanded=(n == order[0])):
+                if loc.get("doi"):
+                    st.link_button("DOI " + loc["doi"], "https://doi.org/" + loc["doi"])
                 st.write(c["content"])
         others = len(contexts) - len(order)
         if others > 0:

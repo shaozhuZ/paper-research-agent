@@ -291,7 +291,7 @@ python eval/calibrate.py sheet --judged fast3_j2                             # �
 
 **工具报错。** 模型调用的工具出错时，错误作为工具消息交回给模型，让它自己修正。代码直接调用的工具出错时没有模型兜底：只读工具重试一次（通常是 embedding API 偶发 503），`index_paper` 这类写操作不重试；可有可无的推荐论文补充失败时，只是少推荐几篇，不会让整个请求失败。
 
-**结构化输出和流式输出共存。** 严格 JSON 输出和逐 token 流式输出天然冲突：模型流式吐出 `{"answer": "...", "sources": [...]}`，不完整就无法解析，原样转发又会让用户看到 JSON。`AnswerStream`（`parsing.py`）在 token 到达时增量地把 `answer` 字符串抠出来，遇到转义符和 surrogate pair 时等它们完整了才输出。`/invoke/stream` 以 server-sent events 推送这些片段，最后再发一个和 `/invoke` 相同内容的完整结果。
+**引用校验。** Fast 模式先校验完整回答，再通过 SSE 发送一条 delta 和 done。空检索会跳过模型。缺少证据或输出格式无效时返回拒答，papers 为空。usage.evidence_status 区分 cited、insufficient_evidence 和 invalid_output。引用编号从 1 开始，对应 contexts。Loop 只核对文件名（paper_only）。这些检查无法证明原文支持每项论断。
 
 **可观测性。** 设置 `LANGSMITH_TRACING=true` 后，每个快路径请求记成一棵树（`fast_answer` → `vector_search` + 模型调用），包括输入、输出、耗时和 token 数。`/invoke` 也会返回每个请求的用量，评测脚本汇总的就是它。
 
@@ -366,9 +366,7 @@ python scripts/bench_latency.py --n 30 --concurrency 1 --label after
 `POST /invoke/stream` 请求体相同，返回 `text/event-stream`：
 
 ```
-data: {"type": "delta", "text": "vLLM uses physical "}
-data: {"type": "delta", "text": "block sharing so most"}
-...
+data: {"type": "delta", "text": "vLLM uses physical block sharing."}
 data: {"type": "done", "result": { ...和 /invoke 相同... }}
 ```
 
@@ -412,7 +410,7 @@ data: {"type": "done", "result": { ...和 /invoke 相同... }}
 - **语料小而简单。** 30 篇论文分属三个互不相关的领域，找到正确论文毫无难度，所以检索结果只能说明"找段落"的能力。
 - **答案容易漏掉次要点**（剩下的失分里最大的一类）。有一道已知答错的题（q003）：模型说原文没有给出具体脑区，但其实给了；很可能是 PDF 表格抽取把列表拆到了不同行。
 - **没有对话记忆。** 每个问题单独回答。
-- **论文链接为空。** 查 Semantic Scholar 因为限流从回答流程里去掉了；改成入库时查一次，就能在不增加延迟的情况下把链接找回来。
+- **原文定位。** 新建集合并从 PDF 重新入库后，contexts[].locator 提供 PDF 页码（从 1 开始，page 到 end_page）和可选 DOI。DOI 来自元数据或首页标注，未经外部核实。旧集合仍可读取，但不保存定位信息。请保留原集合，用新集合重建并核对后再切换。
 - **语言由用户选择**，不会自动检测；PDF 必须包含可提取的文字（不支持 OCR）。
 
 ---

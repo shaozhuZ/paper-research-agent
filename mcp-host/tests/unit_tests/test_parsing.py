@@ -63,3 +63,16 @@ def test_answer_stream_waits_for_the_answer_key():
     assert s.feed('wer": "Hi') == "Hi"
     assert s.feed(' there", "sources": []}') == " there"
     assert s.feed("anything after the answer") == ""
+
+
+def test_checked_answer_rejects_invalid_sources_and_output():
+    from agent.parsing import checked_answer, refusal
+
+    for raw in ('garbage', '{}', '{"answer":3,"sources":[1]}', '{"answer":" ","sources":[1]}'):
+        assert checked_answer(raw, 1, "English") == (refusal("English"), [], "invalid_output")
+    for sources in ('null', 'true', '[true]', '[1.0]', '["1"]', '[0]', '[-1]', '[1,2]', '1'):
+        raw = '{"answer":"unsupported","sources":' + sources + '}'
+        assert checked_answer(raw, 1, "English") == (refusal("English"), [], "invalid_output")
+    assert checked_answer('{"answer":"guess","sources":[]}', 0, "French") == (
+        refusal("French"), [], "insufficient_evidence")
+    assert checked_answer('{"answer":"ok","sources":[2,1,2]}', 2, "English") == ("ok", [2, 1], "cited")

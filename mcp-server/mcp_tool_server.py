@@ -87,6 +87,7 @@ _embeddings: Embeddings | None = None
 
 
 _loaded = False
+_with_locator = False
 
 
 def get_client() -> MilvusClient:
@@ -98,9 +99,11 @@ def get_client() -> MilvusClient:
 
 def ensure_loaded() -> None:
     # search needs the collection in memory; a Milvus restart can leave it released
-    global _loaded
+    global _loaded, _with_locator
     if not _loaded:
-        validate_collection(EMBEDDING_CONFIG, get_client().describe_collection(COLLECTION))
+        schema = get_client().describe_collection(COLLECTION)
+        validate_collection(EMBEDDING_CONFIG, schema)
+        _with_locator = any(f["name"] == "locator" for f in schema["fields"])
         get_client().load_collection(COLLECTION)
         _loaded = True
 
@@ -129,7 +132,7 @@ def _search(query: str, domain: str, top_k: int, mode: str, rerank: bool = False
     results = retrieval.search(
         get_client(), COLLECTION, query, qvec,
         mode=mode, top_k=first_k, expr=expr, dense_params=dense_params,
-        candidates=HYBRID_CANDIDATES, rrf_k=RRF_K,
+        candidates=HYBRID_CANDIDATES, rrf_k=RRF_K, with_locator=_with_locator,
     )
     reranked = False
     if rerank:
@@ -224,10 +227,12 @@ def index_paper(path: str, filename: str, domain: str) -> Dict[str, Any]:
         index_params, _ = _build_index_params()
         retrieval.create_collection(client, COLLECTION, len(vectors[0]), index_params,
                                     EMBEDDING_CONFIG.metadata(len(vectors[0])))
-    validate_collection(EMBEDDING_CONFIG, client.describe_collection(COLLECTION))
+    schema = client.describe_collection(COLLECTION)
+    validate_collection(EMBEDDING_CONFIG, schema)
+    with_locator = any(f["name"] == "locator" for f in schema["fields"])
     client.insert(COLLECTION, [
         {"text": c.page_content, "vector": v, "filename": filename, "domain": domain,
-         "chunk_id": c.metadata["chunk_id"]}
+         "chunk_id": c.metadata["chunk_id"], **({"locator": c.metadata["locator"]} if with_locator else {})}
         for c, v in zip(chunks, vectors)
     ])
 
@@ -285,4 +290,4 @@ def get_stats() -> Dict[str, int]:
 
 #—Entry——
 if __name__ == "__main__":
-    mcp.run(transport="streamable-http", host="0.0.0.0", port=PORT)
+    mcp.run(transport="streamable-http", host="0.0.0.0", port=PORT)

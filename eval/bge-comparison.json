@@ -1,0 +1,141 @@
+{
+  "questions_sha256": "e452ad1df6ce4b0b375a3e0ea0c1056c97bacd1e4946bea09d16f0e1e36a9bee",
+  "corpus_sha256": "0c3ed8d3f00767d2db98c0644317da22b355d069c2d44653386b5b27f9d4fec4",
+  "depth": 30,
+  "suites": [
+    "minilm",
+    "bge"
+  ],
+  "results": [
+    {
+      "method": "bm25",
+      "n": 16,
+      "gains": [],
+      "losses": [],
+      "complete": [
+        10,
+        10
+      ],
+      "recall": [
+        0.75,
+        0.75
+      ],
+      "cross_n": 8,
+      "cross_complete": [
+        3,
+        3
+      ]
+    },
+    {
+      "method": "child_rr",
+      "n": 16,
+      "gains": [
+        "m007",
+        "m009",
+        "m015"
+      ],
+      "losses": [],
+      "complete": [
+        9,
+        12
+      ],
+      "recall": [
+        0.78125,
+        0.875
+      ],
+      "cross_n": 8,
+      "cross_complete": [
+        2,
+        4
+      ]
+    },
+    {
+      "method": "dense",
+      "n": 16,
+      "gains": [
+        "m012",
+        "m015"
+      ],
+      "losses": [],
+      "complete": [
+        10,
+        12
+      ],
+      "recall": [
+        0.75,
+        0.84375
+      ],
+      "cross_n": 8,
+      "cross_complete": [
+        3,
+        5
+      ]
+    },
+    {
+      "method": "dense_rr",
+      "n": 16,
+      "gains": [
+        "m009",
+        "m015"
+      ],
+      "losses": [],
+      "complete": [
+        9,
+        11
+      ],
+      "recall": [
+        0.78125,
+        0.84375
+      ],
+      "cross_n": 8,
+      "cross_complete": [
+        2,
+        4
+      ]
+    },
+    {
+      "method": "hybrid",
+      "n": 16,
+      "gains": [
+        "m016"
+      ],
+      "losses": [],
+      "complete": [
+        12,
+        13
+      ],
+      "recall": [
+        0.84375,
+        0.90625
+      ],
+      "cross_n": 8,
+      "cross_complete": [
+        5,
+        6
+      ]
+    },
+    {
+      "method": "hybrid_rr",
+      "n": 16,
+      "gains": [
+        "m007",
+        "m009",
+        "m015"
+      ],
+      "losses": [],
+      "complete": [
+        9,
+        12
+      ],
+      "recall": [
+        0.78125,
+        0.875
+      ],
+      "cross_n": 8,
+      "cross_complete": [
+        2,
+        4
+      ]
+    }
+  ]
+}

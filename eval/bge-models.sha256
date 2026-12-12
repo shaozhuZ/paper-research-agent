@@ -1,0 +1,4 @@
+0826f8c1ab9edf1801db86c61919d4d108e8bfc0b809ec823ad366882ff0b77d  bge-m3/model_quantized.onnx
+6710678b12670bc442b99edc952c4d996ae309a7020c1fa0096dd245c2faf790  bge-m3/tokenizer.json
+912fc1215c2dbff6499700534bd8d31253af01573861abbfc43afd1fab6cce5d  bge-reranker-v2-m3-ONNX/model_quantized.onnx
+8bf8afbfd11306bd872018c53bfdf2e160a56f8edbcf49933324404791c148d3  bge-reranker-v2-m3-ONNX/tokenizer.json

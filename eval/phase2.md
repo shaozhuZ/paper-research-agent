@@ -75,3 +75,39 @@ python eval/neural_pilot.py --models eval/data/models --depth 10 --out eval/resu
 ```
 
 The JSON reports contain model hashes, the corpus digest and per-question top-five identifiers. Use a separate output path for each run. To increase difficulty, pass a default build_chunks.py export via --chunks or install pymilvus>=2.5.4,<2.6 and pass --milvus COLLECTION with MILVUS_URI and MILVUS_TOKEN in the environment. The collection must already be loaded. The reader checks all 33 original passages against the AI subset before scoring. It rejects changed labels, duplicates and layout exports. It reads text only and recomputes embeddings locally. For production Voyage and Milvus rankings use the live commands above.
+
+## BGE versus MiniLM
+
+The BGE suite uses community quantized ONNX exports of [BGE-M3](https://huggingface.co/Xenova/bge-m3) and [BGE-Reranker-v2-M3](https://huggingface.co/onnx-community/bge-reranker-v2-m3-ONNX). BGE-M3 uses normalized first-token embeddings. Both suites use the same 256/512 token limits, 30 candidates, local BM25 and reciprocal rank fusion. Tokenizers differ. This compares two end-to-end model configurations, including quantization. BGE-M3's own sparse and multi-vector outputs are outside the experiment.
+
+Install the neural requirements and download MiniLM as above. From the repository root run the following in Bash.
+
+```bash
+set -e
+for repo in Xenova/bge-m3 onnx-community/bge-reranker-v2-m3-ONNX; do
+  dir="eval/data/models/${repo##*/}"
+  mkdir -p "$dir"
+  for file in tokenizer.json onnx/model_quantized.onnx; do
+    curl -fsSL "https://huggingface.co/$repo/resolve/main/$file" -o "$dir/${file##*/}"
+  done
+done
+(cd eval/data/models && sha256sum -c ../../bge-models.sha256)
+python eval/neural_pilot.py --models eval/data/models --suite minilm
+python eval/neural_pilot.py --models eval/data/models --suite bge
+python eval/paired_report.py eval/results/neural.json eval/results/bge.json
+```
+
+Regenerate older JSON reports to include the question fingerprint. Arrays in the comparison follow input order. Gains and losses measure changes in complete top-five evidence coverage.
+
+### Paired results on the 33-passage development sample
+
+| Method | MiniLM complete | BGE complete | BGE recall@5 | BGE cross-paper complete |
+| --- | ---: | ---: | ---: | ---: |
+| Dense | 10/16 | 12/16 | 84.4% | 5/8 |
+| BM25 control | 10/16 | 10/16 | 75.0% | 3/8 |
+| Hybrid | 12/16 | 13/16 | 90.6% | 6/8 |
+| Dense + rerank | 9/16 | 11/16 | 84.4% | 4/8 |
+| Hybrid + rerank | 9/16 | 12/16 | 87.5% | 4/8 |
+| Child + parent rerank | 9/16 | 12/16 | 87.5% | 4/8 |
+
+[Paired changes by question](bge-comparison.json) show that m016 accounts for the entire hybrid improvement. Within BGE, reranking the hybrid candidates improved same-paper coverage from 7/8 to 8/8 but reduced cross-paper coverage from 6/8 to 4/8. The BM25 control was unchanged. The BGE run took about 210 seconds on a shared two-vCPU environment, including model loading and all variants. This is a retrieval pilot on reused development examples. Validate against a larger independent corpus before changing any defaults.

@@ -39,3 +39,20 @@ def test_candidate_boundaries():
     assert results["dense_rr"]["recall"] == 0.5
     assert not results["dense_rr"]["complete"]
     assert results["bm25"]["complete"]
+
+
+def test_paired_comparison():
+    from paired_report import paired
+
+    def row(i, success):
+        return dict(method="dense", id=i, complete=success, recall=float(success), type="cross_paper")
+
+    a = dict(corpus_sha256="a", questions_sha256="b", depth=30, rows=[row("x", True), row("y", False)])
+    b = dict(a, rows=[row("y", True), row("x", False)])
+    result, = paired(a, b)
+    assert result["gains"] == ["y"] and result["losses"] == ["x"]
+    assert result["complete"] == result["cross_complete"] == [1, 1]
+    for invalid in (dict(b, depth=10), dict(b, questions_sha256="c"), dict(b, corpus_sha256="d"),
+                    dict(b, rows=b["rows"][:1]), dict(b, rows=b["rows"] * 2)):
+        with pytest.raises(ValueError):
+            list(paired(a, invalid))

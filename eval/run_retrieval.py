@@ -43,6 +43,7 @@ def unwrap(result) -> dict:
 
 def score(retrieved: list[tuple[str, int]], gold: set[tuple[str, int]]) -> dict:
     row = {f"recall@{k}": recall_at_k(retrieved, gold, k) for k in KS}
+    row["complete@5"] = float(gold.issubset(retrieved[:5])) if gold else None
     row["rr"] = reciprocal_rank(retrieved, gold)
     # lenient: a neighbouring chunk also counts, since chunks overlap
     row.update({f"lenient_recall@{k}": lenient_recall_at_k(retrieved, gold, k) for k in KS})
@@ -56,7 +57,7 @@ def score(retrieved: list[tuple[str, int]], gold: set[tuple[str, int]]) -> dict:
 
 
 def summarize(rows: list[dict]) -> dict:
-    keys = ([f"recall@{k}" for k in KS] + ["rr", "paper_hit@5"]
+    keys = ([f"recall@{k}" for k in KS] + ["rr", "paper_hit@5", "complete@5"]
             + [f"lenient_recall@{k}" for k in KS] + ["lenient_rr"])
     out = {k: mean([r[k] for r in rows]) for k in keys}
     out["mrr"] = out.pop("rr")
@@ -109,6 +110,7 @@ async def run(args) -> None:
     for name, s in [("overall", overall), *by_domain.items()]:
         vals = [s["recall@1"], s["recall@3"], s["recall@5"], s["recall@10"], s["mrr"], s["paper_hit@5"]]
         print(f"{name:10s}" + "".join(f"{v:10.3f}" for v in vals))
+    print("All gold passages in top 5:", overall["complete@5"])
     print("lenient (neighbouring chunk also counts):")
     for name, s in [("overall", overall), *by_domain.items()]:
         vals = [s[f"lenient_recall@{k}"] for k in KS] + [s["lenient_mrr"]]

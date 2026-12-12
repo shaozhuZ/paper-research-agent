@@ -69,3 +69,66 @@ def split_pages(pages: list[str], filename: str, domain: str, doi: str | None) -
                            end_page=bisect_right(starts, offset + start + len(chunk.page_content) - 1))
         chunk.metadata["locator"] = locator
     return chunks
+
+
+_HEADING = re.compile(
+    r"(?:\d+(?:\.\d+)*\.?\s+[A-Z][^.!?]{1,75}|abstract|introduction|background|"
+    r"related work|methods?|results|discussion|conclusions?|references|appendix)",
+    re.I,
+)
+_CAPTION = re.compile(r"table\s+(?:\d+|[ivx]+)\b", re.I)
+
+
+def layout_blocks(text: str, section: str = ""):
+    """Group text-layer lines without normalizing column spacing inside tables."""
+    lines = []
+    kind = "text"
+    for raw in [*text.splitlines(), ""]:
+        line = raw.strip()
+        heading = _HEADING.fullmatch(line) if not re.search(r"\s{3,}", line) else None
+        if not line or heading:
+            if lines:
+                yield section, kind, "\n".join(lines)
+            lines = []
+            kind = "text"
+            if heading:
+                section = line
+                yield section, "heading", line
+            continue
+        if _CAPTION.match(line) or re.search(r"\S\s{3,}\S", line):
+            next_kind = "table"
+        elif len(line) < 150 and re.search(r"[=≈∑∫≤≥]", line):
+            next_kind = "equation"
+        else:
+            next_kind = "text"
+        if lines and kind != next_kind:
+            yield section, kind, "\n".join(lines)
+            lines = []
+        kind = next_kind
+        lines.append(raw.rstrip())
+        if kind == "equation":
+            yield section, kind, lines.pop()
+
+
+def split_layout_pdf(pdf_bytes: bytes, filename: str, domain: str) -> list[Document]:
+    """Experimental layout corpus only. Its IDs are incompatible with the default index."""
+    reader = PdfReader(io.BytesIO(pdf_bytes))
+    metadata = reader.metadata or {}
+    doi = document_doi(str(metadata.get("/doi") or metadata.get("/DOI") or ""),
+                       reader.pages[0].extract_text() or "" if reader.pages else "")
+    chunks = []
+    section = ""
+    splitter = RecursiveCharacterTextSplitter(chunk_size=CHUNK_SIZE, chunk_overlap=CHUNK_OVERLAP,
+                                             separators=["\n", " ", ""])
+    for number, page in enumerate(reader.pages, 1):
+        text = page.extract_text(extraction_mode="layout") or page.extract_text() or ""
+        for section, kind, block in layout_blocks(text, section):
+            if kind == "heading":
+                continue
+            for part in splitter.split_text(block):
+                locator = dict(page=number, end_page=number, section=section, kind=kind, doi=doi)
+                chunks.append(Document(page_content=part, metadata=dict(
+                    filename=filename, domain=domain, chunk_id=len(chunks), locator=locator)))
+    if not chunks:
+        raise ValueError(f"No layout blocks extracted from {filename}")
+    return chunks

@@ -281,13 +281,15 @@ python eval/calibrate.py sheet --judged fast3_j2                             # �
 
 `run_agent.py` 可以从中断处继续，并重试失败的题；`--limit N` 只跑前 N 道做冒烟测试。快路径跑完整 104 道约 $0.02，裁判另需几美分。
 
-### 每个 PR 自动评测
+### 自动化
 
-`.github/workflows/eval.yml` 会在 Actions 里用和上面表格完全相同的配置启动整套服务（GPT-6 Luna、快路径、Voyage-4 加 rerank、DeepSeek 裁判、v2 prompt），回答开发集全部 104 道题，打分，再和 main 上最近一次结果逐题对比，报告贴在 PR 下面。所以报告里的数字可以直接和本 README 里的数字对照。
+有两个工作流，不用人手动启动。
 
-只有当 PR 比 main 差得超出随机波动时才判失败：丢掉的题比新答对的多，且精确 McNemar 检验 p < 0.05；新增不忠实回答，同样的检验；或者没答出来的题突然变多，这通常是服务坏了，不是模型变差。验证集故意不放进来，免得它变成第二个开发集；改动准备好之后，在 Actions 页面手动触发（`workflow_dispatch`，`questions` 填 `eval/questions_heldout.jsonl`）。
+**加论文就会把一切跑一遍。** 在 `corpus/papers.csv` 里写上 arXiv 编号（一行一篇，带上领域），推到 main。`.github/workflows/experiment.yml` 会下载新论文、入库、确认服务端切出来的段落和本地切分一致、给每篇论文自动出三道左右的题（`eval/questions_auto.jsonl`，标记为未人工审核），然后用上面的配置在开发集和自动题集上跑检索评测和作答评测，把结果提交到 `experiments/`。agent 代码在 main 上有改动时也会跑同样的流程。最新结果在 `experiments/latest/report.md`，历史记录在 `experiments/index.jsonl`，文件说明在 `experiments/README.md`，人或者模型都可以直接读，不用重跑。验证集只在手动触发并勾选 `heldout` 时才跑。
 
-跑一次模型调用约 $0.02，裁判另需几美分。embedding 和 rerank 在 Voyage 免费额度内，向量放在 Zilliz Cloud 免费集群上，所以 CI 不需要 PDF，也不用起本地 Milvus。启动的服务定义在 `docker-compose.ci.yml`。
+**每个 PR 都和 main 比。** `.github/workflows/eval.yml` 在 PR 上回答并评分 104 道开发集题，和 `experiments/latest/` 逐题对比，报告贴在 PR 下面。只有当 PR 比 main 差得超出随机波动时才判失败：丢掉的题比新答对的多，且精确 McNemar 检验 p < 0.05；新增不忠实回答，同样的检验；或者没答出来的题突然变多，这通常是服务坏了，不是模型变差。
+
+每 100 道题的模型调用约 $0.02，裁判另需几美分。embedding 和 rerank 在 Voyage 免费额度内，向量放在 Zilliz Cloud 免费集群上，所以 CI 不需要 PDF，也不用起本地 Milvus。启动的服务定义在 `docker-compose.ci.yml`。
 
 一次性设置：
 
@@ -298,7 +300,7 @@ python eval/calibrate.py sheet --judged fast3_j2                             # �
      --dst-uri <集群地址> --dst-token <API key>
    ```
 2. 在仓库里添加 secrets：`MILVUS_URI`、`MILVUS_TOKEN`、`VOYAGE_API_KEY`、`OPENAI_API_KEY`、`DEEPSEEK_API_KEY`。
-3. 往 main 推一次，生成第一份基线。
+3. 在 Actions 页面手动跑一次 `experiment`，生成第一份记录作为对比基准。
 
 ---
 
@@ -316,7 +318,7 @@ python eval/calibrate.py sheet --judged fast3_j2                             # �
 
 **启动顺序。** compose 健康检查让每个服务等依赖就绪再启动；`mcp-host` 只有拿到 MCP 会话后才算健康，所以 `docker compose up --wait` 返回时，系统已经确实能答题了。
 
-**测试。** `mcp-host` 有 40 个测试（单元测试，加上在本地假工具服务器和脚本化模型上运行真实图和真实 MCP 会话的集成测试，不需要任何 API key），另有评测指标和 PR 对比逻辑（`eval/tests`）和 embedding 客户端（`mcp-server/tests`）的单元测试，一共 72 个，每次 push 由 GitHub Actions 自动运行。
+**测试。** `mcp-host` 有 40 个测试（单元测试，加上在本地假工具服务器和脚本化模型上运行真实图和真实 MCP 会话的集成测试，不需要任何 API key），另有评测指标、PR 对比和论文入库逻辑（`eval/tests`）和 embedding 客户端（`mcp-server/tests`）的单元测试，一共 77 个，每次 push 由 GitHub Actions 自动运行。
 
 ---
 

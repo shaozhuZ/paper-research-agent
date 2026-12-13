@@ -281,13 +281,15 @@ python eval/calibrate.py sheet --judged fast3_j2                             # h
 
 `run_agent.py` resumes where it stopped and retries failed questions; `--limit N` runs a smoke test on the first N. A full 104-question run costs about $0.02 in the fast path plus a few cents of judging.
 
-### Eval on every pull request
+### Automation
 
-`.github/workflows/eval.yml` runs the stack in Actions with the same configuration as the tables above (GPT-6 Luna, fast path, Voyage-4 + rerank, DeepSeek judge with the v2 prompt), answers all 104 dev questions, judges them and compares the result with the latest run on main, question by question. The report is posted on the PR, so its numbers are directly comparable with the ones in this README.
+Two workflows run the eval without anyone starting it.
 
-The check fails only when the PR is worse by more than chance: more questions lost than gained with an exact McNemar p below 0.05, more newly unfaithful answers by the same test, or a jump in unanswered questions (usually a broken service rather than a worse model). The held-out set is left out on purpose, so it doesn't turn into a second dev set; run it from the Actions tab (`workflow_dispatch`, `questions: eval/questions_heldout.jsonl`) when a change is ready.
+**Adding papers runs everything.** Put arXiv ids in `corpus/papers.csv` (one per line, with a domain) and push to main. `.github/workflows/experiment.yml` then downloads the new papers, indexes them, checks the server split them into the same chunks as the local splitter, writes about three questions per paper (`eval/questions_auto.jsonl`, marked unreviewed), runs retrieval and answer evals on the dev set and the auto set with the configuration above, and commits the results to `experiments/`. The same workflow runs when the agent's code changes on main. `experiments/latest/report.md` is the newest result and `experiments/index.jsonl` the history; `experiments/README.md` describes the files, so they can be read, by a person or a model, without rerunning anything. The held-out set only runs when started by hand with `heldout` ticked.
 
-A run costs about $0.02 of model calls plus a few cents of judging. Embeddings and reranking fall inside Voyage's free tokens, and the vectors live in a Zilliz Cloud free cluster, so the job needs neither the PDFs nor a local Milvus. `docker-compose.ci.yml` is the stack it starts.
+**Every pull request is compared with main.** `.github/workflows/eval.yml` answers and judges the 104 dev questions on the PR and compares them question by question with `experiments/latest/`. The report is posted on the PR. The check fails only when the PR is worse by more than chance: more questions lost than gained with an exact McNemar p below 0.05, more newly unfaithful answers by the same test, or a jump in unanswered questions (usually a broken service rather than a worse model).
+
+A run costs about $0.02 of model calls per 100 questions plus a few cents of judging. Embeddings and reranking fall inside Voyage's free tokens, and the vectors live in a Zilliz Cloud free cluster, so the jobs need neither the PDFs nor a local Milvus. `docker-compose.ci.yml` is the stack they start.
 
 Setup, once:
 
@@ -298,7 +300,7 @@ Setup, once:
      --dst-uri <cluster endpoint> --dst-token <api key>
    ```
 2. Add repository secrets `MILVUS_URI`, `MILVUS_TOKEN`, `VOYAGE_API_KEY`, `OPENAI_API_KEY` and `DEEPSEEK_API_KEY`.
-3. Push to main once so there is a baseline.
+3. Run the `experiment` workflow once from the Actions tab so there is a first record to compare against.
 
 ---
 
@@ -316,7 +318,7 @@ Setup, once:
 
 **Startup order.** Compose healthchecks make each service wait for its dependencies; `mcp-host` only reports healthy once it holds an MCP session, so `docker compose up --wait` returns when the system can actually answer.
 
-**Tests.** 40 tests in `mcp-host` (unit tests plus integration tests that run the real graph and MCP session against a local fake tool server and a scripted model, no API keys needed) unit tests for the eval metrics and the PR comparison (`eval/tests`) and the embedding client (`mcp-server/tests`); 72 in total, run by GitHub Actions on every push.
+**Tests.** 40 tests in `mcp-host` (unit tests plus integration tests that run the real graph and MCP session against a local fake tool server and a scripted model, no API keys needed) unit tests for the eval metrics, the PR comparison and the paper intake (`eval/tests`) and the embedding client (`mcp-server/tests`); 77 in total, run by GitHub Actions on every push.
 
 ---
 

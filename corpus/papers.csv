@@ -1,0 +1,5 @@
+# Papers to add to the corpus, one arXiv id per line. Pushing a change to this
+# file runs .github/workflows/experiment.yml: new ids are downloaded, indexed,
+# get auto-generated questions, and the whole eval is run and recorded.
+# domain is one of AI, Security, Other.
+arxiv_id,domain

@@ -1,19 +1,12 @@
 name: eval
 
-# Answers the dev set with the full stack and the evaluated settings, grades it with
-# the DeepSeek judge and compares the result with the latest run on main, question
-# by question. About $0.02 of model calls plus a few cents of judging per run.
+# Pull request check: answers the dev set with the full stack and the README settings,
+# grades it with the DeepSeek judge and compares it question by question with the
+# last recorded run on main (experiments/latest/, written by experiment.yml).
+# About $0.02 of model calls plus a few cents of judging per run.
 
 on:
   pull_request:
-    paths:
-      - "mcp-host/**"
-      - "mcp-server/**"
-      - "eval/**"
-      - "docker-compose.ci.yml"
-      - ".github/workflows/eval.yml"
-  push:
-    branches: [main]
     paths:
       - "mcp-host/**"
       - "mcp-server/**"
@@ -35,7 +28,6 @@ concurrency:
 
 permissions:
   contents: read
-  actions: read         # download main's last result as the baseline
   pull-requests: write  # post the report on the PR
 
 env:
@@ -91,32 +83,12 @@ jobs:
           python eval/judge_answers.py --questions "$QUESTIONS" ${LIMIT:+--limit "$LIMIT"}
           --answers ci --label ci --workers 4 --model "$EVAL_MODEL" --prompt judge_v2
 
-      - name: Keep the result
-        if: steps.secrets.outputs.ok == 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          # only pushes to main become the baseline for later pull requests
-          name: judged-${{ github.event_name == 'push' && 'main' || format('run-{0}', github.run_id) }}
-          path: |
-            eval/results/answers_ci.jsonl
-            eval/results/judged_ci.jsonl
-          retention-days: 90
-
-      - name: Fetch main's baseline
-        if: steps.secrets.outputs.ok == 'true' && github.event_name == 'pull_request'
-        run: |
-          run_id=$(gh run list --workflow eval.yml --branch main --event push --status success \
-                   --limit 1 --json databaseId -q '.[0].databaseId')
-          if [ -n "$run_id" ]; then
-            gh run download "$run_id" -n judged-main -D baseline || echo "no baseline artifact"
-          fi
-
       - name: Compare
         id: compare
         if: steps.secrets.outputs.ok == 'true'
         run: |
           set +e
-          python eval/compare.py --baseline baseline/judged_ci.jsonl \
+          python eval/compare.py --baseline experiments/latest/judged_dev.jsonl \
             --candidate eval/results/judged_ci.jsonl --out report.md
           echo "code=$?" >> "$GITHUB_OUTPUT"
           {

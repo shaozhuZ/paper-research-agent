@@ -71,7 +71,10 @@ def main() -> None:
     args = ap.parse_args()
 
     questions = {q["id"]: q for q in load_jsonl(Path(args.questions))[: args.limit]}
-    chunks = {(c["filename"], c["chunk_id"]): c["text"] for c in load_jsonl(HERE / "data" / "chunks.jsonl")}
+    # only needed for old answer files without retrieved contexts; CI checkouts don't have it
+    chunks_path = HERE / "data" / "chunks.jsonl"
+    chunks = ({(c["filename"], c["chunk_id"]): c["text"] for c in load_jsonl(chunks_path)}
+              if chunks_path.exists() else {})
     answers = merge_answers(args.answers)
     template = (HERE / "prompts" / f"{args.prompt}.txt").read_text(encoding="utf-8")
     llm = get_llm(args.model, temperature=0.0)

@@ -281,6 +281,27 @@ python eval/calibrate.py sheet --judged fast3_j2                             # �
 
 `run_agent.py` 可以从中断处继续，并重试失败的题；`--limit N` 只跑前 N 道做冒烟测试。快路径跑完整 104 道约 $0.02，裁判另需几美分。
 
+### 每个 PR 自动评测
+
+`.github/workflows/eval.yml` 会在 Actions 里启动整套服务，回答开发集前 30 道题，用裁判打分，再和 main 上最近一次结果逐题对比，报告贴在 PR 下面。只有当 PR 比 main 差得超出随机波动时才判失败：丢掉的题比新答对的多，且精确 McNemar 检验 p < 0.05；新增不忠实回答，同样的检验；或者没答出来的题突然变多，这通常是服务坏了，不是模型变差。30 道题上差两三道属于噪声，检查不会因此报错。
+
+跑一次不花钱。作答和裁判模型走 GitHub Models，用 workflow 自带的 token（`github:openai/gpt-4.1-mini` 作答，`github:deepseek/deepseek-v3-0324` 当裁判，裁判和作答不是同一家模型）。embedding 和 rerank 仍用 Voyage，在免费额度内。向量放在 Zilliz Cloud 的免费集群上，所以 CI 不需要 PDF，也不用起本地 Milvus。启动的服务定义在 `docker-compose.ci.yml`。
+
+这里的数字和上面的表不能直接比，上面用的是 GPT-6 Luna 和 DeepSeek API。CI 的作用是发现回退；裁判换了模型，信它的结论之前要先用那 20 个人工标注重新校准一次（`eval/calibrate.py`）。
+
+一次性设置：
+
+1. 建一个 Zilliz Cloud 免费集群，把现有 collection 连同向量和段落编号一起复制过去，不重新做 embedding：
+   ```bash
+   docker compose run --rm mcp-server python copy_collection.py \
+     --collection research_papers_voyage4_v1 --src-uri http://milvus:19530 \
+     --dst-uri <集群地址> --dst-token <API key>
+   ```
+2. 在仓库里添加 secrets：`MILVUS_URI`、`MILVUS_TOKEN`、`VOYAGE_API_KEY`。想换模型的话，可以设置仓库变量 `CI_LLM_MODEL` / `CI_EVAL_MODEL`，填其他 `github:` 开头的模型。
+3. 往 main 推一次，生成第一份基线。
+
+GitHub Models 免费额度大约是每个模型每天一百多次请求，完整的 104 + 44 道一天跑不完。需要时在 Actions 页面手动触发（`workflow_dispatch`，可以指定 `limit` 和 `questions`）。
+
 ---
 
 ## 工程要点
@@ -297,7 +318,7 @@ python eval/calibrate.py sheet --judged fast3_j2                             # �
 
 **启动顺序。** compose 健康检查让每个服务等依赖就绪再启动；`mcp-host` 只有拿到 MCP 会话后才算健康，所以 `docker compose up --wait` 返回时，系统已经确实能答题了。
 
-**测试。** `mcp-host` 有 40 个测试（单元测试，加上在本地假工具服务器和脚本化模型上运行真实图和真实 MCP 会话的集成测试，不需要任何 API key），另有评测指标（`eval/tests`）和 embedding 客户端（`mcp-server/tests`）的单元测试，一共 65 个，每次 push 由 GitHub Actions 自动运行。
+**测试。** `mcp-host` 有 43 个测试（单元测试，加上在本地假工具服务器和脚本化模型上运行真实图和真实 MCP 会话的集成测试，不需要任何 API key），另有评测指标和 PR 对比逻辑（`eval/tests`）和 embedding 客户端（`mcp-server/tests`）的单元测试，一共 75 个，每次 push 由 GitHub Actions 自动运行。
 
 ---
 
@@ -385,7 +406,7 @@ data: {"type": "done", "result": { ...和 /invoke 相同... }}
 | `OPENAI_API_KEY` | mcp-host | | `LLM_MODEL` 为 `openai:…` 时必填 |
 | `GOOGLE_API_KEY` | mcp-server | | 只在 `EMBEDDING_PROVIDER=google` 或聊天模型为 `google:…` 时需要 |
 | `VOYAGE_API_KEY` | mcp-server | | `EMBEDDING_PROVIDER=voyage` 时用于 embedding，也用于 rerank |
-| `LLM_MODEL` | mcp-host | `openai:gpt-6-luna`（`google:gemini-3-flash-preview`） | 聊天模型，格式 `provider:model`，provider 为 `google` 或 `openai` |
+| `LLM_MODEL` | mcp-host | `openai:gpt-6-luna`（`google:gemini-3-flash-preview`） | 聊天模型，格式 `provider:model`，provider 为 `google`、`openai` 或 `github`（GitHub Models，用 `GITHUB_TOKEN`） |
 | `LLM_REASONING_EFFORT` | mcp-host | 服务商默认 | 推理模型的 `low` / `medium` / `high` |
 | `AGENT_MODE` | mcp-host | `fast`（`loop`） | `fast`：代码检索一次、模型调用一次。`loop`：模型反复调用工具直到作答 |
 | `FAST_CONTEXT_K` / `FAST_SEARCH_K` | mcp-host | `5` / `10` | 快路径：给模型看的段落数 / 检索的结果数（其余用于推荐） |

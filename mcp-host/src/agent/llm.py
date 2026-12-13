@@ -1,6 +1,7 @@
 """Chat model factory, so the agent can be pointed at a different provider from config."""
 from __future__ import annotations
 
+import os
 from typing import Any
 
 from agent.config import Settings
@@ -25,7 +26,22 @@ def make_llm(cfg: Settings) -> Any:
             kwargs["reasoning_effort"] = cfg.reasoning_effort
         return ChatOpenAI(model=model, **kwargs)
 
-    raise ValueError(f"unknown LLM provider {provider!r} (expected google or openai)")
+    if provider == "github":
+        # GitHub Models: OpenAI-compatible and free within its rate limits. In Actions the
+        # workflow's own GITHUB_TOKEN works once the job has `models: read`.
+        # Model ids carry the publisher, e.g. github:openai/gpt-4.1-mini.
+        from langchain_openai import ChatOpenAI
+
+        return ChatOpenAI(
+            model=model,
+            api_key=os.getenv("GITHUB_TOKEN", ""),
+            base_url="https://models.github.ai/inference",
+            temperature=cfg.temperature,
+            # free tier allows only a few requests a minute; the client backs off on 429
+            max_retries=6,
+        )
+
+    raise ValueError(f"unknown LLM provider {provider!r} (expected google, openai or github)")
 
 
 def json_output(llm: Any, cfg: Settings, name: str, schema: dict[str, Any]) -> Any:
@@ -34,7 +50,8 @@ def json_output(llm: Any, cfg: Settings, name: str, schema: dict[str, Any]) -> A
     OpenAI's strict json_schema mode guarantees the shape, so the answer can't end up
     outside the JSON object. Other providers still rely on the prompt and the tolerant parser.
     """
-    if cfg.llm_model.partition(":")[0] == "openai":
+    provider, _, model = cfg.llm_model.partition(":")
+    if provider == "openai" or (provider == "github" and model.startswith("openai/")):
         return llm.bind(response_format={
             "type": "json_schema",
             "json_schema": {"name": name, "strict": True, "schema": schema},

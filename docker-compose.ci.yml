@@ -1,5 +1,5 @@
-# Stack for the eval workflow: no local Milvus, the agent talks to the hosted
-# collection (Zilliz Cloud free tier) and answers with GitHub Models.
+# Stack for the eval workflow: same models and settings as .env.example, but no
+# local Milvus; mcp-server reads the hosted collection (Zilliz Cloud free tier).
 # Every value comes from the workflow's environment; nothing is read from .env.
 #   docker compose -f docker-compose.ci.yml up -d --build --wait
 
@@ -38,8 +38,8 @@ services:
     build: ./mcp-host
     environment:
       MCP_TOOL_URL: http://mcp-server:9000/mcp
-      LLM_MODEL: ${CI_LLM_MODEL:-github:openai/gpt-4.1-mini}
-      GITHUB_TOKEN: ${GITHUB_TOKEN:?GITHUB_TOKEN is not set}
+      LLM_MODEL: openai:gpt-6-luna
+      OPENAI_API_KEY: ${OPENAI_API_KEY:?OPENAI_API_KEY is not set}
       AGENT_MODE: fast
       UPLOAD_DIR: /data/uploads
     volumes:

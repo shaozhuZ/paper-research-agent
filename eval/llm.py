@@ -2,7 +2,6 @@
 
     get_llm("deepseek:deepseek-chat")
     get_llm("google:gemini-3-flash-preview")
-    get_llm("github:deepseek/deepseek-v3-0324")   # GitHub Models, free tier
 
 The agent itself answers with Gemini. Eval scripts default to DeepSeek so the
 judge is never grading answers written by its own model family.
@@ -48,18 +47,4 @@ def get_llm(spec: str = DEFAULT_EVAL_MODEL, temperature: float = 0.0):
 
         return ChatGoogleGenerativeAI(model=model, temperature=temperature)
 
-    if provider == "github":
-        from langchain_openai import ChatOpenAI
-
-        key = os.getenv("GITHUB_TOKEN")
-        if not key:
-            raise RuntimeError("GITHUB_TOKEN is not set")
-        return ChatOpenAI(
-            model=model,
-            api_key=key,
-            base_url="https://models.github.ai/inference",
-            temperature=temperature,
-            max_retries=6,
-        )
-
-    raise ValueError(f"unknown provider {provider!r} (use deepseek, google or github)")
+    raise ValueError(f"unknown provider {provider!r} (use deepseek or google)")

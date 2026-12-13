@@ -116,10 +116,7 @@ def pct(values: list[float], p: float) -> float:
 
 
 def cost_usd(u: dict) -> float | None:
-    model = u.get("model", "google:gemini-3-flash-preview")
-    if model.startswith("github:"):
-        return 0.0  # GitHub Models free tier
-    price = PRICES.get(model)
+    price = PRICES.get(u.get("model", "google:gemini-3-flash-preview"))
     if price is None:
         return None
     p_in, p_cached, p_out = price

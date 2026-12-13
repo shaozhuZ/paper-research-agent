@@ -1,8 +1,8 @@
 name: eval
 
-# Answers a fixed slice of the dev set with the full stack, grades it with an LLM judge
-# and compares the result with the latest run on main, question by question.
-# Free to run: GitHub Models (workflow token), Voyage free tokens, Zilliz Cloud free tier.
+# Answers the dev set with the full stack and the evaluated settings, grades it with
+# the DeepSeek judge and compares the result with the latest run on main, question
+# by question. About $0.02 of model calls plus a few cents of judging per run.
 
 on:
   pull_request:
@@ -26,8 +26,8 @@ on:
         description: question file
         default: eval/questions_single_hop.jsonl
       limit:
-        description: how many questions (the free tier allows roughly 150 requests a day per model)
-        default: "30"
+        description: only the first N questions (empty = all)
+        default: ""
 
 concurrency:
   group: eval-${{ github.ref }}
@@ -35,16 +35,13 @@ concurrency:
 
 permissions:
   contents: read
-  models: read          # GitHub Models with the workflow token
   actions: read         # download main's last result as the baseline
   pull-requests: write  # post the report on the PR
 
 env:
   QUESTIONS: ${{ inputs.questions || 'eval/questions_single_hop.jsonl' }}
-  LIMIT: ${{ inputs.limit || '30' }}
-  # answer and judge with different model families so the judge isn't grading itself
-  CI_LLM_MODEL: ${{ vars.CI_LLM_MODEL || 'github:openai/gpt-4.1-mini' }}
-  EVAL_MODEL: ${{ vars.CI_EVAL_MODEL || 'github:deepseek/deepseek-v3-0324' }}
+  LIMIT: ${{ inputs.limit }}
+  EVAL_MODEL: deepseek:deepseek-chat
 
 jobs:
   eval:
@@ -54,7 +51,8 @@ jobs:
       MILVUS_URI: ${{ secrets.MILVUS_URI }}
       MILVUS_TOKEN: ${{ secrets.MILVUS_TOKEN }}
       VOYAGE_API_KEY: ${{ secrets.VOYAGE_API_KEY }}
-      GITHUB_TOKEN: ${{ github.token }}
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+      DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
@@ -63,8 +61,8 @@ jobs:
       - name: Check secrets
         id: secrets
         run: |
-          if [ -z "$MILVUS_URI" ] || [ -z "$VOYAGE_API_KEY" ]; then
-            echo "::notice::MILVUS_URI or VOYAGE_API_KEY is not set, skipping the eval"
+          if [ -z "$MILVUS_URI" ] || [ -z "$VOYAGE_API_KEY" ] || [ -z "$OPENAI_API_KEY" ] || [ -z "$DEEPSEEK_API_KEY" ]; then
+            echo "::notice::eval secrets are not set, skipping the eval"
             echo "ok=false" >> "$GITHUB_OUTPUT"
           else
             echo "ok=true" >> "$GITHUB_OUTPUT"
@@ -85,13 +83,13 @@ jobs:
         if: steps.secrets.outputs.ok == 'true'
         run: |
           pip install -r eval/requirements.txt
-          python eval/run_agent.py --questions "$QUESTIONS" --limit "$LIMIT" --label ci --workers 2
+          python eval/run_agent.py --questions "$QUESTIONS" ${LIMIT:+--limit "$LIMIT"} --label ci --workers 3
 
       - name: Judge
         if: steps.secrets.outputs.ok == 'true'
         run: >
-          python eval/judge_answers.py --questions "$QUESTIONS" --limit "$LIMIT"
-          --answers ci --label ci --workers 2 --model "$EVAL_MODEL"
+          python eval/judge_answers.py --questions "$QUESTIONS" ${LIMIT:+--limit "$LIMIT"}
+          --answers ci --label ci --workers 4 --model "$EVAL_MODEL" --prompt judge_v2
 
       - name: Keep the result
         if: steps.secrets.outputs.ok == 'true'
@@ -124,7 +122,7 @@ jobs:
           {
             cat report.md
             echo
-            echo "<sub>answer model \`$CI_LLM_MODEL\`, judge \`$EVAL_MODEL\`, first $LIMIT questions of \`$QUESTIONS\`</sub>"
+            echo "<sub>openai:gpt-6-luna (fast path), judge $EVAL_MODEL with judge_v2, \`$QUESTIONS\`${LIMIT:+, first $LIMIT}</sub>"
           } > report_full.md
           cat report_full.md >> "$GITHUB_STEP_SUMMARY"
 

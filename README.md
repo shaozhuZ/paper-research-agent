@@ -283,11 +283,11 @@ python eval/calibrate.py sheet --judged fast3_j2                             # h
 
 ### Eval on every pull request
 
-`.github/workflows/eval.yml` runs the stack in Actions, answers the first 30 dev questions, judges them and compares the result with the latest run on main, question by question. The report is posted on the PR. The check fails only when the PR is worse by more than chance: more questions lost than gained with an exact McNemar p below 0.05, more newly unfaithful answers by the same test, or a jump in unanswered questions (usually a broken service rather than a worse model). With 30 questions two or three flips are noise, and the check treats them that way.
+`.github/workflows/eval.yml` runs the stack in Actions with the same configuration as the tables above (GPT-6 Luna, fast path, Voyage-4 + rerank, DeepSeek judge with the v2 prompt), answers all 104 dev questions, judges them and compares the result with the latest run on main, question by question. The report is posted on the PR, so its numbers are directly comparable with the ones in this README.
 
-It costs nothing to run. The answer model and the judge come from GitHub Models through the workflow's own token (`github:openai/gpt-4.1-mini` answers, `github:deepseek/deepseek-v3-0324` judges, so the judge is not grading its own model family). Embeddings and reranking stay on Voyage, inside its free token allowance. The vectors live in a Zilliz Cloud free cluster, so the job doesn't need the PDFs or a local Milvus. `docker-compose.ci.yml` is the stack it starts.
+The check fails only when the PR is worse by more than chance: more questions lost than gained with an exact McNemar p below 0.05, more newly unfaithful answers by the same test, or a jump in unanswered questions (usually a broken service rather than a worse model). The held-out set is left out on purpose, so it doesn't turn into a second dev set; run it from the Actions tab (`workflow_dispatch`, `questions: eval/questions_heldout.jsonl`) when a change is ready.
 
-These numbers are not comparable with the tables above, which use GPT-6 Luna and the DeepSeek API. The CI run is there to catch regressions, and the judge model is different, so it should be re-checked against the 20 human labels (`eval/calibrate.py`) before its verdicts are trusted.
+A run costs about $0.02 of model calls plus a few cents of judging. Embeddings and reranking fall inside Voyage's free tokens, and the vectors live in a Zilliz Cloud free cluster, so the job needs neither the PDFs nor a local Milvus. `docker-compose.ci.yml` is the stack it starts.
 
 Setup, once:
 
@@ -297,10 +297,8 @@ Setup, once:
      --collection research_papers_voyage4_v1 --src-uri http://milvus:19530 \
      --dst-uri <cluster endpoint> --dst-token <api key>
    ```
-2. Add repository secrets `MILVUS_URI`, `MILVUS_TOKEN` and `VOYAGE_API_KEY`. Optionally set repository variables `CI_LLM_MODEL` / `CI_EVAL_MODEL` to other `github:` model ids.
+2. Add repository secrets `MILVUS_URI`, `MILVUS_TOKEN`, `VOYAGE_API_KEY`, `OPENAI_API_KEY` and `DEEPSEEK_API_KEY`.
 3. Push to main once so there is a baseline.
-
-The free GitHub Models tier allows on the order of a hundred-odd requests a day per model, so a full 104 + 44 run doesn't fit in one day. Run it from the Actions tab (`workflow_dispatch`, with `limit` and `questions`) when needed.
 
 ---
 
@@ -318,7 +316,7 @@ The free GitHub Models tier allows on the order of a hundred-odd requests a day 
 
 **Startup order.** Compose healthchecks make each service wait for its dependencies; `mcp-host` only reports healthy once it holds an MCP session, so `docker compose up --wait` returns when the system can actually answer.
 
-**Tests.** 43 tests in `mcp-host` (unit tests plus integration tests that run the real graph and MCP session against a local fake tool server and a scripted model, no API keys needed) unit tests for the eval metrics and the PR comparison (`eval/tests`) and the embedding client (`mcp-server/tests`); 75 in total, run by GitHub Actions on every push.
+**Tests.** 40 tests in `mcp-host` (unit tests plus integration tests that run the real graph and MCP session against a local fake tool server and a scripted model, no API keys needed) unit tests for the eval metrics and the PR comparison (`eval/tests`) and the embedding client (`mcp-server/tests`); 72 in total, run by GitHub Actions on every push.
 
 ---
 
@@ -406,7 +404,7 @@ Read from `.env` by docker compose. `.env.example` has the evaluated settings; t
 | `OPENAI_API_KEY` | mcp-host | | Required when `LLM_MODEL` is `openai:…` |
 | `GOOGLE_API_KEY` | mcp-server | | Only for `EMBEDDING_PROVIDER=google` or a `google:…` chat model |
 | `VOYAGE_API_KEY` | mcp-server | | Embeddings when `EMBEDDING_PROVIDER=voyage`, and reranking |
-| `LLM_MODEL` | mcp-host | `openai:gpt-6-luna` (`google:gemini-3-flash-preview`) | Chat model as `provider:model`: `google`, `openai`, or `github` (GitHub Models, uses `GITHUB_TOKEN`) |
+| `LLM_MODEL` | mcp-host | `openai:gpt-6-luna` (`google:gemini-3-flash-preview`) | Chat model as `provider:model`, `google` or `openai` |
 | `LLM_REASONING_EFFORT` | mcp-host | provider default | `low` / `medium` / `high` for reasoning models |
 | `AGENT_MODE` | mcp-host | `fast` (`loop`) | `fast`: one search in code, one model call. `loop`: the model calls tools until it answers |
 | `FAST_CONTEXT_K` / `FAST_SEARCH_K` | mcp-host | `5` / `10` | Fast mode: passages shown to the model / hits fetched (the rest feed recommendations) |
